@@ -89,3 +89,36 @@ Rules SoundSetup's updater relies on:
 - Drafts and pre-releases are ignored. Only the release marked Latest counts.
 
 Within about a day, every SoundSetup with automatic checks on will offer the update. Check for updates (Alt+O) finds it right away.
+
+## Build environment (Linux, for a fresh agent)
+
+Beyond the .NET 10 SDK, gcc, zip and makensis (NSIS), the release build needs two more things, both for the own mic filter.
+
+1. Zig, which compiles MicTuneAPO.dll and the two small Windows helpers without MSVC or MinGW.
+   - `python3 -m pip install --user ziglang==0.17.1`. A copy of the wheel is kept at ~/toolchain/ for when the network is
+     down: `python3 -m pip install --user ~/toolchain/ziglang-0.17.1-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.musllinux_1_1_x86_64.whl`
+   - Check: `python3 -m ziglang version` answers 0.17.1.
+
+2. Three Microsoft headers. They are Microsoft's, they are not in this tree, and MicTuneAPO.dll cannot be compiled without them.
+   - Package: Microsoft.Windows.SDK.CPP 10.0.26100.9457 from nuget.org (a .nupkg is a zip file). A copy is kept at
+     ~/toolchain/sdk.nupkg.
+   - Extract these three from `c/Include/10.0.26100.0/um/` into `~/w/sdk/inc/`, flat, no subfolders:
+     audioenginebaseapo.h, AudioAPOTypes.h, audiomediatype.h
+   - Check: `ls ~/w/sdk/inc` lists exactly those three names, and
+     `unzip -l ~/toolchain/sdk.nupkg | grep -i audioenginebaseapo` shows where they come from.
+
+apo/build-apo.sh reads the header folder from `MICTUNE_SDK_INC` and falls back to `~/w/sdk/inc`. build-release.sh calls it
+only when `python3 -m ziglang version` works AND `$MICTUNE_SDK_INC/audioenginebaseapo.h` exists; otherwise it reuses the
+apo/MicTuneAPO.dll already in the tree, so a release can quietly ship a filter that does not match plugin/*.h. Watch the
+build log for "Zig or SDK headers missing: reusing apo/MicTuneAPO.dll", and expect two dllexport warnings from
+MicTuneAPO.cpp, which are harmless. The built DLL lands in apo/MicTuneAPO.dll and dist/SoundSetup/MicTuneAPO.dll.
+
+What proves what:
+
+- The DSP in plugin/*.h is plain C, compiled by gcc for tests-linux (voice_test, plus the dumps the C# tests compare
+  against). That proves the maths, and it runs on Linux.
+- apo/mm_apo_glue.h is exercised by tests-linux/apo_glue_test, which is the same sample loop the DLL runs.
+- Neither proves the DLL itself. COM registration, the audio engine, the registry keys and the sound can only be tested on
+  Windows. A rebuilt MicTuneAPO.dll must be installed and heard on a Windows machine before it is published.
+
+Deliberately left out of the source zip: .git, bin/, obj/, out/, dist/, apo/*.lib, apo/*.pdb, test-results.txt.
