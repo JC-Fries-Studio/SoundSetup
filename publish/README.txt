@@ -1,4 +1,4 @@
-SoundSetup 1.7.3.43, by JC Fries Studio
+SoundSetup 1.7.3.44, by JC Fries Studio
 Read me first
 
 SoundSetup turns a stereo microphone, like a Realtek microphone, into one clear channel (mono), so other apps hear all of you. It has an equalizer and a compressor to make your voice sound better. SoundSetup was called MicTune before this version, and Mono Mic before 1.2.0. Version 1.2.0 brought automatic updates from GitHub; this version brings the SoundSetup name, and your settings come with it. Everything else works as in Mono Mic 1.1.1, with the same shortcuts.
@@ -6,7 +6,7 @@ SoundSetup turns a stereo microphone, like a Realtek microphone, into one clear 
 
 INSTALLING
 
-1. Run SoundSetup-1.7.3.43-Setup.exe.
+1. Run SoundSetup-1.7.3.44-Setup.exe.
 2. Windows SmartScreen may say "Windows protected your PC", because SoundSetup is not signed with a paid code-signing certificate. This is expected. Press Tab to "More info" and press Enter, then press Tab to "Run anyway" and press Enter. Then choose Yes when Windows asks for administrator permission.
 3. The Setup pages: Welcome, then the install folder (Program Files\SoundSetup is fine), then the parts to install:
    - SoundSetup (required).
@@ -55,7 +55,23 @@ SoundSetup checks for a newer version on its GitHub page, https://github.com/JC-
 - GitHub allows about 60 checks an hour from one internet connection. If that is used up, Check for updates says when to try again.
 
 
-WHAT IS NEW IN 1.7.3.43
+WHAT IS NEW IN 1.7.3.44
+
+One fix, and it is the one that made 1.7.3.43 unusable. After Windows restarted the microphone stream, the filter could
+stop applying any of your settings - equalizer, compressor, gate, hum canceller and voice clean-up all doing nothing -
+while the app still showed them switched on. 1.7.3.43 is withdrawn; install this one instead.
+
+- The filter no longer depends on its settings thread to build the chain. If no settings have arrived yet, the first
+  block reads them itself and builds the chain from them, so a settings thread that never starts, or that is stuck,
+  can no longer leave the chain doing nothing.
+- After a stream restart the settings thread publishes its settings again. Before, it compared against the settings it
+  had already sent and found nothing new, so the filter kept the settings it had and never picked up another change.
+- diagnose.ps1 could not run at all in 1.7.3.43: an apostrophe inside a quoted line ended the text early and PowerShell
+  stopped with "Unexpected token 's'". The wording is fixed, and the build now fails if any single-quoted string in that
+  script holds an apostrophe or does not close.
+
+
+WHAT IS NEW IN 1.7.3.43 (withdrawn - use 1.7.3.44)
 
 Four fixes in the VST chain and one in what diagnose shows: a 32-bit plugin could never start, a plugin that crashes every
 time was restarted for ever, and a stream restart could leave the filter with no settings thread while the window still

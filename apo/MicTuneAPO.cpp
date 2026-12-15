@@ -331,6 +331,7 @@ public:
            of the first block. Instead GetLatency knows whether it has been built: until then it reports the
            documented default, which is the same 17.146 ms 1.7.3.42 reports, instead of reading uninitialised memory. */
         m_voiceReady = false;
+        m_selfLoaded = false;
         m_faceCount = 0;
         AddFace(__uuidof(IUnknown), static_cast<IUnknown*>(&m_inner));
         AddFace(IID_IAudioProcessingObject, static_cast<IAudioProcessingObject*>(this));
@@ -400,9 +401,14 @@ public:
         /* 1.7.3.40: the first step runs at once. It used to wait 500 ms, which meant no host had loaded a plugin yet when
            the engine asked for the stream's latency, so the chain's delay could be reported as zero for that stream. */
         while (first || WaitForSingleObject(m_stopEv, 500) == WAIT_TIMEOUT) {
-            first = false;
             Snap t; LoadSnap(&t);
-            if (memcmp(&t, &m_last, sizeof t) != 0) {
+            /* 1.7.3.44: the first step of EVERY worker publishes, whether or not the snapshot differs from the last one.
+               StartWorker resets m_stageSeq and m_seenSeq, but m_last still holds the previous worker's snapshot, so
+               after a re-lock the new worker saw "no change", published nothing, and TakeNewSettings then returned for
+               ever on q == m_seenSeq: the filter kept whatever settings it had, or none at all if the re-lock came
+               before the first publication, and every stage stayed neutral. */
+            if (first || memcmp(&t, &m_last, sizeof t) != 0) {
+                first = false;
                 m_last = t;
                 InterlockedIncrement(&m_stageSeq);  // odd: writing
                 m_stage = t;
@@ -1249,7 +1255,16 @@ public:
         TakeNewSettings();
         /* 1.7.3.43: a new stream format, re-initialised here on the sound thread so no block can be inside the DSP while
            it is being zeroed. */
-        if (InterlockedExchange(&m_dspPending, 0)) {
+        /* 1.7.3.44: if no snapshot has ever been published, the sound thread reads the settings itself, once, and the
+           rebuild below builds the chain from them. The worker is then only the way live changes arrive: a worker that
+           never starts, or is wedged, can no longer leave the chain silent, which is what 1.7.3.43 did. The cost is one
+           settings read on the sound path, only for the first block of a stream that the worker has not reached yet. */
+        if (!m_selfLoaded && m_seenSeq == 0) { Snap t0; LoadSnap(&t0); ApplyFields(t0); m_selfLoaded = true; }
+        /* 1.7.3.44: the rebuild waits for a published settings snapshot. Building the DSP from whatever m_set held (all
+           zeros on a fresh object) gave a chain with no equalizer, no compressor, no gate and no voice stage, and
+           nothing rebuilt it afterwards unless the app's settings changed. Until a snapshot is there the flag stays set
+           and the block is passed through untouched, which is what a block before the first snapshot should do. */
+        if ((m_seenSeq != 0 || m_selfLoaded) && InterlockedExchange(&m_dspPending, 0)) {
             for (UINT32 c = 0; c < m_dspChannels && c < 8; c++) mmv_set(&m_voice[c], &m_params, m_dspRate);
             memset(&m_chain, 0, sizeof m_chain);
             mm_chain_set(&m_chain, &m_set, (float)m_dspRate);
@@ -1288,7 +1303,7 @@ public:
             // 1.7.3.32: the path always runs while the filter is active, not only when a stage is switched on. The
             // chain always runs inside it (its limiter looks 1.5 ms ahead either way), so the delay is the same
             // whether a stage is on or off and switching one never moves the sound.
-            if ((in->u32BufferFlags & BUFFER_VALID) && !m_safeMode && !m_endpointOff && !m_passthrough && !m_reconfiguring) {
+            if ((in->u32BufferFlags & BUFFER_VALID) && !m_safeMode && !m_endpointOff && !m_passthrough && !m_reconfiguring && m_voiceReady) {
                 // in-place APO: input and output share this buffer, float32 interleaved
                 float* b = (float*)(UINT_PTR)in->pBuffer;
                 if (guard) memcpy(buf, b, n * sizeof(float));
@@ -1395,7 +1410,7 @@ private:
     volatile LONG m_dspPending;   /* 1.7.3.43: a new stream format is waiting for the sound thread to rebuild the DSP */
     double m_dspRate; UINT32 m_dspChannels;
     float* m_scratch; float* m_retired[RetiredMax]; size_t m_retiredCap[RetiredMax]; unsigned m_retiredAt[RetiredMax]; int m_retiredN; size_t m_scratchFloats; UINT32 m_scratchChannels; volatile LONG m_reconfiguring; volatile LONG m_scratchSeq; unsigned m_blocks = 0; bool m_loggedBlock = false; UINT32 m_firstFlags = 0, m_firstFrames = 0; bool m_firstSame = false; float m_peakIn = 0, m_peakOut = 0; DWORD m_fallbacks = 0; MMChain m_chain; MMSettings m_set; float m_wl = 0.5f, m_wr = 0.5f;
-    MMVoice m_voice[8]; MMVoiceParams m_params; bool m_voiceReady;
+    MMVoice m_voice[8]; MMVoiceParams m_params; bool m_voiceReady; bool m_selfLoaded;
 };
 
 // One class factory for the whole process. Windows asks for it by class id and then asks it to make the filter. It is

@@ -241,7 +241,7 @@ Check(cfg.Contains(ApoSetup.ConfigVersionTag), "config has version tag");
     Check(!form.Contains("Task.Run("), "the window never runs audio work on the thread pool");
     var proj = File.ReadAllText(Path.Combine(src, "MicTune.csproj"));
     Check(proj.Contains("<PublishTrimmed>false</PublishTrimmed>") && proj.Contains("<BuiltInComInteropSupport>true</BuiltInComInteropSupport>") && !proj.Contains("<PublishAot>true"), "publish keeps COM interop (no trimming, no AOT)");
-    Check(proj.Contains("<Version>1.7.3.43</Version>") && proj.Contains("<FileVersion>1.7.3.43</FileVersion>"), "version 1.7.3.43");
+    Check(proj.Contains("<Version>1.7.3.44</Version>") && proj.Contains("<FileVersion>1.7.3.44</FileVersion>"), "version 1.7.3.44");
     Check(proj.Contains("<SelfContained>true</SelfContained>") && proj.Contains("<PublishTrimmed>false</PublishTrimmed>") && proj.Contains("<PublishAot>false</PublishAot>"), "1.6.2: self-contained, never trimmed or AOT");
     { var nsi = File.ReadAllText(Path.Combine(src, "..", "installer", "MicTune.nsi")); Check(!nsi.Contains("CheckDotnet") && !nsi.Contains("DOTNET_URL"), "Setup does not ask for .NET"); Check(!nsi.Contains("SecStartup") && !nsi.Contains("WriteRegStr HKCU \"${RUNKEY}\"") && nsi.Contains("RemoveStartupEntries") && nsi.Contains("EnumRegKey $R1 HKU"), "1.7.1.0: Setup has no startup page and never writes a Run entry; the uninstaller removes it"); 
       int rse = nsi.IndexOf("!macro RSE un"); string rseBody = nsi.Substring(rse, nsi.IndexOf("!macroend", rse) - rse);
@@ -576,7 +576,7 @@ string FindUp(string name) { var d = new DirectoryInfo(AppContext.BaseDirectory)
         Check(readme.Contains("INSTALLING OVER MONO MIC OR MICTUNE") && readme.Contains("Since 1.7.3.15 the program lives in C:\\Program Files\\SoundSetup") && readme.Contains("reads the old folder from the uninstall entry") && readme.Contains("You keep one app") && readme.Contains("keeps that folder and does not move it"), "1.7.3.10: the Read me explains the rename and what Setup does to the old MicTune install, including the move to the new folder");
         Check(readme.Contains("C:\\ProgramData\\SoundSetup") && readme.Contains("C:\\ProgramData\\MicTune"), "1.7.3.30: the Read me names both log folders: the app's health log in ProgramData\\SoundSetup and the filter's own log in ProgramData\\MicTune");
         string keys = File.ReadAllText(Path.Combine(FindUp("src"), "..", "docs", "SHORTCUT-KEYS.txt"));
-        Check(keys.Contains("SoundSetup 1.7.3.43 - shortcut keys") && keys.Contains("Alt+0        Keyboard shortcuts") && keys.Contains("Win+F3       Louder") && keys.Contains("Ctrl+Win+F3  Louder") && keys.Contains("Ctrl+Alt+F10 Mute or unmute the microphone chosen in SoundSetup") && keys.Contains("a function key (F1 to F24) on its own"), "1.7.3.10: the shortcut keys list is current: the volume keys, the mute key, the Keyboard shortcuts window and the recording rule");
+        Check(keys.Contains("SoundSetup 1.7.3.44 - shortcut keys") && keys.Contains("Alt+0        Keyboard shortcuts") && keys.Contains("Win+F3       Louder") && keys.Contains("Ctrl+Win+F3  Louder") && keys.Contains("Ctrl+Alt+F10 Mute or unmute the microphone chosen in SoundSetup") && keys.Contains("a function key (F1 to F24) on its own"), "1.7.3.10: the shortcut keys list is current: the volume keys, the mute key, the Keyboard shortcuts window and the recording rule");
         string diag = File.ReadAllText(Path.Combine(FindUp("src"), "..", "publish", "diagnose.ps1"));
         /* 1.7.3.31: the app moved its own health log to ProgramData\SoundSetup in 1.7.3.30, so diagnose has to read two
            folders now: the filter's and the VST host's logs are still in MicTune, and the app's health log is in
@@ -1092,7 +1092,7 @@ Check(OwnApo.HasEqualizerApo(new[] { "x", "{eacd2258-fcac-4ff4-b36d-419e924a6d79
         Check(brs20.Contains("-DOUTFILE=\"$OUT/SoundSetup-$V-Setup.exe\"") && brs20.Contains("sha256sum \"SoundSetup-$V-Setup.exe\" > \"SoundSetup-$V-Setup.exe.sha256\"") && !brs20.Contains("MicTune-$V-Setup"), "1.7.3.20: the build writes SoundSetup-<version>-Setup.exe and its checksum, and nothing under the old name");
         Check(nsi2.Contains("!define OUTFILE \"SoundSetup-${VERSION}-Setup.exe\""), "1.7.3.20: the installer's own default output name is the SoundSetup one");
         string readme20 = File.ReadAllText(Path.Combine(FindUp("installer"), "..", "publish", "README.txt"));
-        Check(readme20.Contains("Run SoundSetup-1.7.3.43-Setup.exe.") && !readme20.Contains("MicTune-1.7.3.43-Setup.exe"), "1.7.3.20: the Read me tells him to run the SoundSetup Setup");
+        Check(readme20.Contains("Run SoundSetup-1.7.3.44-Setup.exe.") && !readme20.Contains("MicTune-1.7.3.44-Setup.exe"), "1.7.3.20: the Read me tells him to run the SoundSetup Setup");
     }
 
     // 1.7.3.21: the mute hotkey mutes the microphone chosen in the app, not the Windows default recording device.
@@ -1202,6 +1202,40 @@ Check(OwnApo.HasEqualizerApo(new[] { "x", "{eacd2258-fcac-4ff4-b36d-419e924a6d79
       string[] bad = { "Set-ItemProperty", "New-ItemProperty", "Remove-Item", "reg add", "reg delete", "Set-Acl", "icacls $f.FullName /", "Stop-Service", "Restart-Service", "Set-Content -Path $env", "Out-File" };
       Check(!bad.Any(x => dps.Contains(x) || dbat.Contains(x)), "diagnose: read only (no registry/ACL/service writes)");
       Check(dps.All(ch => ch < 128), "diagnose.ps1: ASCII only");
+      {
+        /* 1.7.3.44: diagnose.ps1 has to actually parse. There is no PowerShell on the build box, so this reads the file the
+           way its tokenizer does for the part that broke it: single-quoted strings, the '' escape inside them, # comments
+           and the @' ... '@ here-string. An apostrophe inside a single-quoted string ends the string early, which is what
+           1.7.3.43 shipped at line 171 ("a slot's host could not run"): "Unexpected token 's' in expression or statement",
+           then a cascade of missing ) and } that hid everything else. It also fails on a line whose quotes do not close. */
+        var problems = new List<string>();
+        bool inHere = false;
+        var dlines = dps.Replace("\r\n", "\n").Split('\n');
+        for (int ln = 0; ln < dlines.Length; ln++)
+        {
+          string ln2 = dlines[ln];
+          if (inHere) { if (ln2.TrimEnd().EndsWith("'@")) inHere = false; continue; }
+          if (ln2.TrimEnd().EndsWith("@'")) { inHere = true; continue; }
+          bool inStr = false;
+          for (int i = 0; i < ln2.Length; i++)
+          {
+            char c = ln2[i];
+            if (c == '\'')
+            {
+              if (inStr && i + 1 < ln2.Length && ln2[i + 1] == '\'') { i++; continue; }
+              inStr = !inStr; continue;
+            }
+            if (c == '#' && !inStr) break;
+            if (inStr && char.IsLetter(c) && i + 2 < ln2.Length && ln2[i + 1] == '\'' && char.IsLetter(ln2[i + 2]))
+            {
+              int from = Math.Max(0, i - 20);
+              problems.Add("line " + (ln + 1) + " has an apostrophe inside a single-quoted string: " + ln2.Substring(from, Math.Min(60, ln2.Length - from)));
+            }
+          }
+          if (inStr) problems.Add("line " + (ln + 1) + " has a single-quoted string that does not close");
+        }
+        Check(problems.Count == 0, "1.7.3.44: every single-quoted string in diagnose.ps1 closes and holds no apostrophe, so the script parses (" + problems.Count + " problem(s)" + (problems.Count > 0 ? ": " + string.Join(" | ", problems.Take(2)) : "") + ")");
+      }
     }
     string a = OwnApo.InstallArgs("abc", VoiceParams.Of(VoicePreset.Voice));
     Check(a == "--ownapo-install abc 1 50 60 1 -520 150 1", "OwnApo: install args encode the Voice preset (" + a + ")");
@@ -2156,17 +2190,17 @@ if (Environment.GetEnvironmentVariable("MICTUNE_DUMP") is string dumpDir && dump
     string nsi = File.ReadAllText(Path.Combine(root, "..", "installer", "MicTune.nsi"));
     string csproj = File.ReadAllText(Path.Combine(root, "..", "src", "MicTune.csproj"));
     string cpp = File.ReadAllText(Path.Combine(root, "MicTuneAPO.cpp"));
-    string notes = Path.Combine(root, "..", "releases", "RELEASE-NOTES-1.7.3.43.md");
-    Check(br.Contains("V=1.7.3.43") && nsi.Contains("!define VERSION \"1.7.3.43\"") && csproj.Contains("<Version>1.7.3.43</Version>") &&
-          csproj.Contains("<AssemblyVersion>1.7.3.43</AssemblyVersion>") && csproj.Contains("<FileVersion>1.7.3.43</FileVersion>") &&
+    string notes = Path.Combine(root, "..", "releases", "RELEASE-NOTES-1.7.3.44.md");
+    Check(br.Contains("V=1.7.3.44") && nsi.Contains("!define VERSION \"1.7.3.44\"") && csproj.Contains("<Version>1.7.3.44</Version>") &&
+          csproj.Contains("<AssemblyVersion>1.7.3.44</AssemblyVersion>") && csproj.Contains("<FileVersion>1.7.3.44</FileVersion>") &&
           cpp.Contains("#define MT_FILTER_VERSION MM_BUILD_VERSION_W") && File.Exists(notes) &&
-          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("\"1.7.3.43\"") &&
-          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("L\"1.7.3.43\"") &&
+          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("\"1.7.3.44\"") &&
+          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("L\"1.7.3.44\"") &&
           File.ReadAllText(Path.Combine(root, "MicTuneVstHost.c")).Contains("MM_BUILD_VERSION") &&
-          File.ReadAllText(Path.Combine(root, "..", "publish", "NOTICE.txt")).StartsWith("SoundSetup 1.7.3.43 - NOTICE") &&
-          File.ReadAllText(Path.Combine(root, "..", "publish", "README.txt")).StartsWith("SoundSetup 1.7.3.43, by") &&
-          File.ReadAllText(Path.Combine(root, "..", "docs", "SHORTCUT-KEYS.txt")).StartsWith("SoundSetup 1.7.3.43 - shortcut keys"),
-        "1.7.3.43: the build script, the installer, the project and the filter all say 1.7.3.43, the release notes exist, and so do the three files the packages ship (NOTICE, README, shortcut keys)");
+          File.ReadAllText(Path.Combine(root, "..", "publish", "NOTICE.txt")).StartsWith("SoundSetup 1.7.3.44 - NOTICE") &&
+          File.ReadAllText(Path.Combine(root, "..", "publish", "README.txt")).StartsWith("SoundSetup 1.7.3.44, by") &&
+          File.ReadAllText(Path.Combine(root, "..", "docs", "SHORTCUT-KEYS.txt")).StartsWith("SoundSetup 1.7.3.44 - shortcut keys"),
+        "1.7.3.44: the build script, the installer, the project and the filter all say 1.7.3.44, the release notes exist, and so do the three files the packages ship (NOTICE, README, shortcut keys)");
 }
 
 // 1.7.3.43: the portable package has the 32-bit host too. It was copied into dist/SoundSetup but left out of the zip, so
