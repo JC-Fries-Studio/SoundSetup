@@ -7,7 +7,7 @@
 #include <math.h>
 
 #define MMVL_MAGIC       0x4C564D4Du   /* "MMVL" */
-#define MMVL_VERSION     3u
+#define MMVL_VERSION     4u   /* 1.7.3.43: 4 is the first block with cleanExit at its end */
 #define MMVL_MAX_FRAMES  4096u
 #define MMVL_MAX_CH      8u
 #define MMVL_MAX_FLOATS  (MMVL_MAX_FRAMES * MMVL_MAX_CH)
@@ -39,6 +39,15 @@ typedef struct {
     float gain;               /* linear gain of the built-in test plugin */
     float in[MMVL_MAX_FLOATS];
     float out[MMVL_MAX_FLOATS];
+    /* 1.7.3.43: the host sets this to 1 as the very last thing before it returns 0, so the filter can tell a host that
+       ended itself on purpose (the 4 s heartbeat watchdog, or being asked to stop) from a plugin that called exit(0) out
+       of its own code. Without it, a plugin that exits with code 0 was never counted and restarted every 3 s for ever.
+       It sits at the end of the block on purpose: every other field keeps its offset, so a host from the previous build
+       still works. The filter writes -1 into it before it starts a host, and a host from this build writes 0 and then 1, so
+       -1 after an exit means "that host never wrote it" and the filter keeps the 1.7.3.42 rule of exit code 0 = an idle
+       end (apo/MicTuneAPO.cpp, the dead branch). MMVL_VERSION 4 is the first block with this field, which is what a host
+       uses to decide whether it may write it at all. */
+    volatile int cleanExit;
 } MMVLShared;
 
 /* ----- plugin side (host) ----- */
@@ -54,6 +63,9 @@ static void mmvl_init(MMVLShared* s) {
     memset(s, 0, sizeof *s); s->magic = MMVL_MAGIC; s->version = MMVL_VERSION; s->gain = 1.0f; s->pluginDelay = -1;
 }
 static int mmvl_valid(const MMVLShared* s) { return s && s->magic == MMVL_MAGIC && s->version == MMVL_VERSION; }
+/* 1.7.3.43: the host also runs against a block from the previous build (version 3), which is the same layout without
+   cleanExit, so it can still load a plugin while the filter is being updated. */
+static int mmvl_valid_any(const MMVLShared* s) { return s && s->magic == MMVL_MAGIC && (s->version == MMVL_VERSION || s->version == 3u); }
 static float mmvl_db_to_gain(float db) { return (float)pow(10.0, db / 20.0); }
 
 /* host: answer the request that is waiting, if any. Returns 1 when a block was answered, 0 when there was none, -1 when the request was bad

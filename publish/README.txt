@@ -1,4 +1,4 @@
-SoundSetup 1.7.3.42, by JC Fries Studio
+SoundSetup 1.7.3.43, by JC Fries Studio
 Read me first
 
 SoundSetup turns a stereo microphone, like a Realtek microphone, into one clear channel (mono), so other apps hear all of you. It has an equalizer and a compressor to make your voice sound better. SoundSetup was called MicTune before this version, and Mono Mic before 1.2.0. Version 1.2.0 brought automatic updates from GitHub; this version brings the SoundSetup name, and your settings come with it. Everything else works as in Mono Mic 1.1.1, with the same shortcuts.
@@ -6,7 +6,7 @@ SoundSetup turns a stereo microphone, like a Realtek microphone, into one clear 
 
 INSTALLING
 
-1. Run SoundSetup-1.7.3.42-Setup.exe.
+1. Run SoundSetup-1.7.3.43-Setup.exe.
 2. Windows SmartScreen may say "Windows protected your PC", because SoundSetup is not signed with a paid code-signing certificate. This is expected. Press Tab to "More info" and press Enter, then press Tab to "Run anyway" and press Enter. Then choose Yes when Windows asks for administrator permission.
 3. The Setup pages: Welcome, then the install folder (Program Files\SoundSetup is fine), then the parts to install:
    - SoundSetup (required).
@@ -53,6 +53,26 @@ SoundSetup checks for a newer version on its GitHub page, https://github.com/JC-
 - Check for updates (Alt+O) checks right away, and always tells you the result: you have the newest version, no internet, GitHub busy, and so on. Automatic checks stay silent when there is nothing new or something goes wrong.
 - To stop automatic checks, uncheck "Check for updates automatically" (Alt+I). Check for updates (Alt+O) still works.
 - GitHub allows about 60 checks an hour from one internet connection. If that is used up, Check for updates says when to try again.
+
+
+WHAT IS NEW IN 1.7.3.43
+
+Four fixes in the VST chain and one in what diagnose shows: a 32-bit plugin could never start, a plugin that crashes every
+time was restarted for ever, and a stream restart could leave the filter with no settings thread while the window still
+said VST was on.
+
+- A 32-bit plugin could not start from the portable version: the 32-bit host, MicTuneVstHost32.exe, was not in the
+  portable zip at all. It is now, and diagnose says which host each slot's plugin needs. (Choosing the right host by
+  reading the plugin file's own header was already in 1.7.3.42.)
+- A plugin that crashes the VST host every time it loads was started again every three seconds for the whole session.
+  A slot now stops after three crashes without a minute of clean running in between, and the window says so and tells
+  you the way back: untick and tick the slot again, choose the plugin again, or press Try again. A host that ends
+  itself while the microphone is quiet is not counted as a crash.
+- When Windows restarts the stream (a volume or mute change, a device switch), the filter is locked again. It used to
+  answer "already locked" and never start a second settings thread, so VST stayed off with nothing in the log and the
+  window still showing it on. A second lock now sets the stream up again.
+- The filter publishes a heartbeat, and diagnose prints it, so a chain that never started can no longer look like one
+  that is simply switched off. Diagnose also says which host each slot's plugin needs.
 
 
 WHAT IS NEW IN 1.7.3.42
@@ -919,7 +939,7 @@ To put the microphone back to normal without uninstalling: "Remove own mic filte
 
 PORTABLE VERSION
 
-The portable zip has SoundSetup.exe, MicTuneAPO.dll, MicTuneVstHost.exe, MicTuneTestVst.dll, nvdaControllerClient.dll, README.txt, NOTICE.txt, LICENSES.txt, COPYING.txt, NVDA-CONTROLLER-CLIENT-LICENSE.txt, diagnose.bat and diagnose.ps1. Keep them all in the same folder. The installer is the recommended way. The portable version also checks for updates; Update now installs the Setup version.
+The portable zip has SoundSetup.exe, MicTuneAPO.dll, MicTuneVstHost.exe, MicTuneVstHost32.exe, MicTuneTestVst.dll, nvdaControllerClient.dll, README.txt, NOTICE.txt, LICENSES.txt, COPYING.txt, NVDA-CONTROLLER-CLIENT-LICENSE.txt, diagnose.bat and diagnose.ps1. MicTuneVstHost.exe runs 64-bit plugins and MicTuneVstHost32.exe runs 32-bit ones; keep both, because SoundSetup picks the one your plugin needs. Keep them all in the same folder. The installer is the recommended way. The portable version also checks for updates; Update now installs the Setup version.
 
 
 NOT YET TESTED

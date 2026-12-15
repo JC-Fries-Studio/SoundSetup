@@ -45,4 +45,17 @@ static int mmchain_verdict(int q, int got, unsigned missesBefore) {
     return missesBefore > 0 ? MMCHAIN_RESYNC : MMCHAIN_USED;
 }
 
+/* 1.7.3.43: a plugin that kills its host is contained by the host being a process of its own, but the retry ladder had no
+   end: a plugin that faults every time it was loaded was started again every three seconds for ever (his Leet Delay did
+   this about thirteen times in two minutes, and nothing told him). The host's own "two crashes in a row" block cannot
+   catch it, because a fault while the sound runs happens after the load, and the load's marker is cleared once the plugin
+   reports ready. So the slot counts its own consecutive crashes and stops after this many.
+   Only a real host process exit counts: late blocks have their own count and never reach this limit.
+   The count is cleared in three places, all of them in the worker: a slot that is not wanted (unticked, or out of the
+   chain), a slot that has run clean for a minute, and a slot whose VstReloadSeq<n> or VstPlugin<n> changed, which is what
+   the app's Try again and its plugin chooser write. The decisions themselves are in apo/mm_vst_slot.h and are tested as a
+   branch in tests-linux/vst_slot_test.c; this limit is the number they use. */
+#define MMCHAIN_CRASH_LIMIT 3
+static int mmchain_should_retry(int crashesInARow) { return crashesInARow < MMCHAIN_CRASH_LIMIT; }
+
 #endif

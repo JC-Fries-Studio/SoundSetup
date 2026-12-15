@@ -50,6 +50,11 @@ int main(void) {
         int over = mmvl_submit(&s, &c, buf, MMVL_MAX_FRAMES + 1, 2);
         Check(over == 0 && mmchain_verdict(over, 0, 0) == MMCHAIN_SKIP, "a block too big to send is skipped, and the link counted it");
     }
+    /* 1.7.3.43: a slot that keeps killing its host stops being restarted. His Leet Delay faulted about thirteen times in
+       two minutes, each one a new process, because the host's own two-crash block only counts a crash during a load. */
+    Check(mmchain_should_retry(0) && mmchain_should_retry(1) && mmchain_should_retry(2) && !mmchain_should_retry(3) && !mmchain_should_retry(9),
+          "1.7.3.43: a slot is restarted after one or two crashes in a row and stops after three");
+
     printf(fails ? "%d failed\n" : "0 failed\n", fails);
     return fails ? 1 : 0;
 }

@@ -38,6 +38,7 @@ public sealed class VstInfo
 public static class Vst
 {
     public const string HostFileName = "MicTuneVstHost.exe";
+    public const string HostFileName32 = "MicTuneVstHost32.exe";   // 1.7.3.43: the host a 32-bit plugin runs in
     // 1.7.3.9: this stays MicTune. MicTuneVstHost.exe and the filter DLL are shipped binaries that read and write
     // this folder by that name, so the app must look in the same place or the VST chain would stop finding its plugin.
     public static string DataDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "MicTune");
@@ -232,9 +233,9 @@ public static class Vst
     }
 
     /// <summary>Plain words for the state the host reports, for the window and for screen readers.</summary>
-    /// <summary>1.7.3.41: each slot's state as the filter sees it right now (0 off, 1 running, 3 gave up, 4 could not
-    /// start), or -1 when the filter has not published one. The report file is written when the host loads the plugin, so
-    /// it cannot show a slot that failed while it was running; this can.</summary>
+    /// <summary>1.7.3.41: each slot's state as the filter sees it right now (0 off, 1 running, 3 between tries, 4 could
+    /// not start, 5 stopped for good), or -1 when the filter has not published one. The report file is written when the
+    /// host loads the plugin, so it cannot show a slot that failed while it was running; this can.</summary>
     public static int SlotLiveState(int slot)
     {
         try
@@ -251,13 +252,23 @@ public static class Vst
         /* 1.7.3.41 (MEDIUM 10): what the filter sees now wins over the file, which is only written on load. This is not
            gated on the file any more: a plugin that hangs on its very first load never writes one, and that is exactly
            the case this has to show. */
-        if (hostOn && (liveState == 3 || liveState == 4))
+        if (hostOn && (liveState == 3 || liveState == 4 || liveState == 5 || liveState == 6))
         {
             string who = info != null && info.Name.Length > 0 ? info.Name
                        : info != null && info.File.Length > 0 ? info.File
                        : "The plugin in this slot";
+            /* 1.7.3.43: state 6 is the host that could not run at all, which in practice means a VST host from another
+               build of SoundSetup than the filter. Try again cannot fix that, so the text names Setup instead. */
+            if (liveState == 6)
+                return who + " could not run: the VST host would not take the sound, usually because it is from a different version of SoundSetup than the microphone filter. The sound goes through without it. Run Setup again to put a matching host in place, then tick the slot again.";
+            /* 1.7.3.43: state 5 is the give-up that does not try again. The old text promised another try for every
+               failure, which is not what the filter does once it has given up, and a promise the program does not keep
+               is worse than the plain truth. The way back is named: the slot's own tick box, the plugin chooser, or
+               Try again, all of which clear the filter's count (apo/MicTuneAPO.cpp, VstReadChain). */
+            if (liveState == 5)
+                return who + " stopped for good: the VST host it runs in crashed three times without a minute of clean running between them, so SoundSetup does not start it again. The sound goes through without it. Untick this slot in the list and tick it again to try it once more, or choose the plugin again; Try again does the same.";
             return liveState == 3
-                ? who + " stopped working while the microphone was running, so the sound goes through without it. SoundSetup tries it again by itself after a short pause; Try again forces it now."
+                ? who + " stopped working while the microphone was running, so the sound goes through without it. SoundSetup tries it again by itself after a short pause; Try again tries it now."
                 : who + " could not start, so the sound goes through without it. Try again reloads it; if it keeps failing, take it out of the chain.";
         }
         if (info == null) return hostOn
@@ -281,13 +292,27 @@ public static class Vst
 
     public static bool HostExeThere()
     {
-        try { return File.Exists(Path.Combine(AppContext.BaseDirectory, HostFileName)); } catch { return false; }
+        /* 1.7.3.43: a 32-bit plugin runs in MicTuneVstHost32.exe, so a missing 64-bit host alone is not "missing". */
+        try { return File.Exists(Path.Combine(AppContext.BaseDirectory, HostFileName)) || File.Exists(Path.Combine(AppContext.BaseDirectory, HostFileName32)); } catch { return false; }
     }
 
     /// <summary>True while MicTuneVstHost.exe is running (it runs only while an app has the microphone open).</summary>
     public static bool HostRunning()
     {
-        try { var ps = System.Diagnostics.Process.GetProcessesByName("MicTuneVstHost"); bool any = ps.Length > 0; foreach (var p in ps) p.Dispose(); return any; } catch { return true; }
+        /* 1.7.3.43: either host program counts. Only MicTuneVstHost was checked, so a working 32-bit plugin read as
+           "not running right now". */
+        try
+        {
+            bool any = false;
+            foreach (string n in new[] { "MicTuneVstHost", "MicTuneVstHost32" })
+            {
+                var ps = System.Diagnostics.Process.GetProcessesByName(n);
+                if (ps.Length > 0) any = true;
+                foreach (var p in ps) p.Dispose();
+            }
+            return any;
+        }
+        catch { return true; }
     }
 
     public static bool HostOn()
@@ -529,9 +554,14 @@ public static class Vst
 
     public static string? RefreshSlot(int slot) => Write(k => BumpSlotSeq(k, slot, "VstRefreshSeq"));
 
+    /// <summary>1.7.3.43: the host writes its crash marker as vst-crash.txt for slot 1 and vst-crash-N.txt for the other
+    /// three (apo/MicTuneVstHost.c, CrashFile), so clearing slot 1's marker means the unsuffixed name. Try again and
+    /// Import used to delete vst-crash-1.txt for slot 1, a file the host never writes, and left the real marker in place.</summary>
+    static string SlotCrashPath(int slot) => slot == 0 ? CrashPath : Path.Combine(DataDir, "vst-crash-" + (slot + 1) + ".txt");
+
     public static string? TryAgainSlot(int slot)
     {
-        try { string c = Path.Combine(DataDir, "vst-crash-" + (slot + 1) + ".txt"); if (File.Exists(c)) File.Delete(c); } catch { }
+        try { string c = SlotCrashPath(slot); if (File.Exists(c)) File.Delete(c); } catch { }
         return Write(k => BumpSlotSeq(k, slot, "VstReloadSeq"));
     }
 
@@ -553,7 +583,7 @@ public static class Vst
             if (!Directory.Exists(DataDir)) return "Install the own mic filter first (Alt+J). The plugin folder is made by it.";
             Directory.CreateDirectory(PluginDir);
             File.Copy(fi.FullName, Path.Combine(PluginDir, name), overwrite: true);
-            try { string c = Path.Combine(DataDir, "vst-crash-" + (slot + 1) + ".txt"); if (File.Exists(c)) File.Delete(c); } catch { }
+            try { string c = SlotCrashPath(slot); if (File.Exists(c)) File.Delete(c); } catch { }
             string? err = Write(k =>
             {
                 bool keep = KeepSettingsOnImport(SlotPlugin(slot), name);   // the same file name keeps that slot's saved values

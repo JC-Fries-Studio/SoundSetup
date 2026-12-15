@@ -21,7 +21,7 @@ typedef uint32_t ULONG; typedef int BOOL; typedef int64_t LONGLONG; typedef uint
 typedef uintptr_t UINT_PTR; typedef uint64_t SIZE_T; typedef uint32_t UINT32;
 typedef void* HANDLE; typedef void* HMODULE; typedef void* HKEY; typedef void* LPVOID; typedef void* PVOID;
 typedef const wchar_t* LPCWSTR; typedef wchar_t* LPWSTR; typedef char* LPSTR; typedef const char* LPCSTR;
-typedef int32_t HRESULT; typedef uint32_t ULONG_PTR; typedef uint64_t DWORD_PTR; typedef unsigned int UINT; typedef GUID* LPGUID;
+typedef int32_t HRESULT; typedef uint32_t ULONG_PTR; typedef uint64_t DWORD_PTR; typedef unsigned int UINT;
 
 #ifndef __declspec
 #define __declspec(x)
@@ -53,6 +53,7 @@ typedef int32_t HRESULT; typedef uint32_t ULONG_PTR; typedef uint64_t DWORD_PTR;
 #define FAILED(hr) (((HRESULT)(hr)) < 0)
 
 typedef struct _GUID { uint32_t Data1; uint16_t Data2; uint16_t Data3; uint8_t Data4[8]; } GUID;
+typedef GUID* LPGUID; typedef wchar_t WCHAR;
 typedef GUID IID; typedef GUID CLSID;
 typedef const IID& REFIID; typedef const CLSID& REFCLSID; typedef const GUID& REFGUID;
 inline bool operator==(const GUID& a, const GUID& b) { return memcmp(&a, &b, sizeof a) == 0; }
@@ -77,6 +78,7 @@ struct IClassFactory : IUnknown {
 /* ---- interlocked, with a long overload because long is 64 bits on the host ---- */
 inline LONG InterlockedIncrement(volatile LONG* v) { return __sync_add_and_fetch(v, 1); }
 inline LONG InterlockedDecrement(volatile LONG* v) { return __sync_sub_and_fetch(v, 1); }
+inline LONG InterlockedCompareExchange(volatile LONG* v, LONG ex, LONG comp) { return __sync_val_compare_and_swap(v, comp, ex); }
 inline LONG InterlockedExchange(volatile LONG* v, LONG n) { return __sync_lock_test_and_set(v, n); }
 inline long InterlockedIncrement(volatile long* v) { return __sync_add_and_fetch(v, 1); }
 inline long InterlockedDecrement(volatile long* v) { return __sync_sub_and_fetch(v, 1); }
@@ -332,4 +334,20 @@ typedef struct CONTEXT { uint64_t Rax, Rcx, Rdx, R8; } CONTEXT, *PCONTEXT;
 typedef struct EXCEPTION_POINTERS { PEXCEPTION_RECORD ExceptionRecord; PCONTEXT ContextRecord; } EXCEPTION_POINTERS, *PEXCEPTION_POINTERS;
 inline void* AddVectoredExceptionHandler(ULONG first, LONG(CALLBACK* fn)(PEXCEPTION_POINTERS)) { (void)first; (void)fn; return 0; }
 
+
+/* 1.7.3.43: what apo/MicTuneAPO.cpp needs to compile on the host, so tests-linux/apo_shell builds the real filter again:
+   the performance counter, the block reader for the plugin file's PE header, and a host process's exit code. */
+typedef union { struct { DWORD LowPart; LONG HighPart; }; LONGLONG QuadPart; } LARGE_INTEGER;
+inline BOOL QueryPerformanceFrequency(LARGE_INTEGER* f) { f->QuadPart = 1000000000LL; return TRUE; }
+inline BOOL QueryPerformanceCounter(LARGE_INTEGER* c) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); c->QuadPart = (LONGLONG)t.tv_sec*1000000000LL + t.tv_nsec; return TRUE; }
+inline void YieldProcessor(void) { }
+#ifndef KEY_READ
+#define KEY_READ 0x20019
+#endif
+#define GENERIC_READ 0x80000000u
+#define OPEN_EXISTING 3
+#define FILE_BEGIN 0
+inline BOOL ReadFile(HANDLE h, void* buf, DWORD n, DWORD* got, void* ov) { (void)ov; MtHandle* mh=(MtHandle*)h; if(!mh||mh->kind!=MT_H_FILE||!mh->f){ if(got)*got=0; return FALSE;} size_t r=fread(buf,1,n,mh->f); if(got)*got=(DWORD)r; return r>0; }
+inline BOOL SetFilePointerEx(HANDLE h, LARGE_INTEGER pos, LARGE_INTEGER* out, DWORD method) { MtHandle* mh=(MtHandle*)h; if(!mh||!mh->f) return FALSE; fseek(mh->f,(long)pos.QuadPart, method==0?SEEK_SET:SEEK_CUR); if(out) out->QuadPart=ftell(mh->f); return TRUE; }
+inline BOOL GetExitCodeProcess(HANDLE h, DWORD* code) { (void)h; if(code)*code=1; return TRUE; }
 #endif

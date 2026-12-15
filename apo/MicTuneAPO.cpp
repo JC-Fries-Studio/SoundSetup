@@ -19,6 +19,10 @@
 #include "mm_vst_chain.h"  // 1.7.3.41: the chain's time budget and its verdicts, tested in tests-linux/chain_logic_test.c
 #include "mm_slot_guard.h"  // 1.7.3.40: the rule that keeps the sound thread out of a slot being torn down
 #include "mm_stages.h"      // 1.7.3.41: the Stages bits, the same rule the tests apply
+#include "mm_host_pick.h"   // 1.7.3.43: which host can load a plugin, the same rule the tests apply
+#include "mm_vst_slot.h"    // 1.7.3.43: the slot retry and give-up rule, tested as a branch in tests-linux/vst_slot_test.c
+#include "mm_scratch_pub.h" // 1.7.3.43: how a block takes the published channel count and safety buffer, shared with scratch_triple_test.c
+#include "mm_version.h"    // 1.7.3.43: the build string the VST host logs too, so diagnose can compare them
 
 // MicTune APO class id: {A3F1C2E4-7B5D-4A96-8E2C-1D0F9B8A7C65}
 static const GUID CLSID_MicTuneAPO =
@@ -85,7 +89,7 @@ static void LiveSet(const wchar_t* name, DWORD v) {
 }
 // 1.7.3.22: which build of this DLL is loaded. Written once at Initialize, so the app can say it out loud and a bug
 // report can name the filter that was running.
-#define MT_FILTER_VERSION L"1.7.3.42"
+#define MT_FILTER_VERSION MM_BUILD_VERSION_W   /* 1.7.3.43: apo/mm_version.h, the same string the VST host logs */
 static void LiveSetStr(const wchar_t* name, const wchar_t* text) {
     RegSetKeyValueW(HKEY_LOCAL_MACHINE, OWNAPO_KEY, name, REG_SZ, text, (DWORD)((wcslen(text) + 1) * sizeof(wchar_t)));
 }
@@ -311,8 +315,22 @@ public:
         InterlockedIncrement(&g_locks);
         m_inner.owner = this;
         m_outer = outer ? outer : static_cast<IUnknown*>(&m_inner);
-        m_scratch = 0; m_scratchFloats = 0; m_blocks = 0; m_myGuid[0] = 0;
+        m_scratch = 0; m_scratchFloats = 0; m_scratchChannels = m_channels; m_lockSeq = 0; m_dspPending = 0; m_dspRate = 48000; m_dspChannels = 2; m_blocks = 0; m_myGuid[0] = 0; m_reconfiguring = 0; m_scratchSeq = 0; m_retiredN = 0;
+        for (int k = 0; k < RetiredMax; k++) m_retired[k] = 0;
+        for (int k = 0; k < 4; k++) { m_vstPlugin[k][0] = 0; m_vstPluginSeen[k][0] = 0; }
         memset(&m_params, 0, sizeof m_params);
+        /* 1.7.3.43: the DSP is rebuilt at the top of the first block, so between LockForProcess and that block the chain
+           and the voice stage are still zero memory. GetLatency reads them (m_chain.dyn.la at :994, m_voice[0] at
+           :1001) and the engine asks for the latency right after the lock: uninitialised, 1.7.3.43 reported -350885 ms
+           on 0x7f-poisoned memory and +701803 ms on 0x01. Zeroed, the chain takes the documented 1.5 ms default and
+           the voice stage the unconfigured fallback, which is exactly the 17.146 ms 1.7.3.42 reports. */
+        memset(&m_chain, 0, sizeof m_chain);
+        /* 1.7.3.43: the voice stage is NOT zeroed here. Zeroing it in the constructor changes what the first blocks
+           sound like (measured: the shell null test against 1.7.3.42 goes from max |old - new| = 0.0 to 0.13 with
+           the mono mix no longer applied in 12 scenarios), because the stage is built on the sound thread at the top
+           of the first block. Instead GetLatency knows whether it has been built: until then it reports the
+           documented default, which is the same 17.146 ms 1.7.3.42 reports, instead of reading uninitialised memory. */
+        m_voiceReady = false;
         m_faceCount = 0;
         AddFace(__uuidof(IUnknown), static_cast<IUnknown*>(&m_inner));
         AddFace(IID_IAudioProcessingObject, static_cast<IAudioProcessingObject*>(this));
@@ -328,7 +346,7 @@ public:
         /* 1.7.3.41: when the worker would not stop, its buffers are kept rather than freed under it. */
         bool stopped = StopWorker();
         ApoLog("APO object destroyed; address low", (DWORD)(UINT_PTR)this);
-        if (stopped) delete[] m_scratch;
+        if (stopped) { delete[] m_scratch; for (int k = 0; k < m_retiredN; k++) delete[] m_retired[k]; }
         InterlockedDecrement(&g_locks);
     }
 
@@ -373,7 +391,11 @@ public:
     // settings, and the sound thread picks them up at the start of its next block (seqlock: an odd number means "being written").
     static DWORD WINAPI WorkerMain(LPVOID p) { static_cast<MicTuneAPO*>(p)->Worker(); return 0; }
     void Worker() {
-        DWORD ticks = 0;
+        /* 1.7.3.43: the heartbeat starts at 1 and only the active microphone writes it. Every instance used to write it,
+           including one for a microphone that is not the active one and with VST switched off, so two installed filters
+           overwrote each other's number and it proved only that some worker was alive; and its first value was 0, which
+           reads exactly like a worker that never started. */
+        DWORD ticks = 1;
         bool first = true;
         /* 1.7.3.40: the first step runs at once. It used to wait 500 ms, which meant no host had loaded a plugin yet when
            the engine asked for the stream's latency, so the chain's delay could be reported as zero for that stream. */
@@ -388,6 +410,12 @@ public:
                 ApoLog("settings changed, live reload; safe / stages / endpoint off / profile used", t.safe, t.stages, t.endpointOff, t.profileUsed);
             }
             VstWorkerStep(t);
+            /* 1.7.3.43: a heartbeat. LiveVstState 0 with VST switched on used to be ambiguous: it could mean the chain was
+               off or that the worker had never run at all. This number only moves while the worker is alive. */
+            /* 1.7.3.43: only while the chain is on, and only from the filter for the active microphone. It used to be
+               written twice a second for the life of the filter, with VST off too, which is an HKLM write every 500 ms
+               for nothing. Initialize zeroes it, so 0 with VST on still means "never started". */
+            if (m_vstOn && !m_endpointOff) LiveSet(L"LiveVstWorkerTicks", (DWORD)ticks);
             if ((++ticks % 4) == 0 && m_blocks && !m_endpointOff) {  // only the active microphone reports, so two installed filters never fight over the Live values  // every ~2 s, off the sound thread
                 LiveSet(L"LiveBlocks", m_blocks); LiveSet(L"LivePeakInX1000", (DWORD)(m_peakIn * 1000)); LiveSet(L"LivePeakOutX1000", (DWORD)(m_peakOut * 1000)); LiveSet(L"LiveFallbacks", m_fallbacks);
                 { DWORD blocks = 0, misses = 0; for (int i = 0; i < 4; i++) { blocks += m_vst[i].blockSum + m_vst[i].vc.blocks; misses += m_vst[i].missSum + m_vst[i].vc.totalMisses; }
@@ -408,25 +436,37 @@ public:
 #endif
             }
         }
+        /* 1.7.3.43: when this worker really does end, the window must not go on showing a chain that is no longer there. */
+        for (int i = 0; i < 4; i++) if (m_vst[i].lastLive != 0) {
+            m_vst[i].lastLive = 0; wchar_t nm[32]; _snwprintf(nm, 32, L"LiveVstSlot%d", i + 1); LiveSet(nm, 0);
+        }
+        VstState(0);
         VstCloseAll();
         if (m_workerDone) SetEvent(m_workerDone);   // 1.7.3.40: the last thing the worker does
     }
     // ----- 1.7.3.35: the VST chain. Up to four plugins, each one in its own process, run in the order the app writes. -----
-    // Live state for the app and diagnose: LiveVstState 0 = off, 1 = every slot in the chain is running, 3 = a slot gave
-    // up (too many late blocks or its process died), 4 = a slot could not start. LiveVstSlots = slots in the chain.
+    // Live state for the app and diagnose: LiveVstState 0 = off, 1 = a slot in the chain is running, 3 = a slot is
+    // between tries (its host exited or it missed too many blocks, a new try follows), 4 = a slot could not start,
+    // 5 = a slot stopped for good after three crashes (1.7.3.43), 6 = a slot's host could not run at all, usually
+    // because it is from another build (1.7.3.43). LiveVstSlots = slots in the chain.
     struct VstSlotState {
         MMVLShared* sh; MMVLClient vc; HANDLE map, req, done, proc;
         /* 1.7.3.40: ready is the slot guard's open flag and busy is its count, used by mm_slot_guard.h. The sound thread
            counts itself in before it reads ready, and the worker clears ready before it reads busy, so the shared memory
            can never be unmapped under the sound thread. */
         volatile LONG ready, busy;
-        DWORD state, tries, retryAt, okTicks, missSum, blockSum; int delay;
+        /* 1.7.3.43: the crash count and the late count are kept apart (apo/mm_vst_slot.h). tries was one number for
+           both, which is what let three late-block episodes, or three host watchdog exits, stop a plugin that had never
+           faulted. openFails is the third, separate count: a host that could not be started at all. All three live in
+           MMSlotCounts, so the same clear and the same healthy run reset them together. */
+        MMSlotCounts counts;
+        DWORD state, retryAt, okTicks, missSum, blockSum; int delay;
         DWORD lastReopen = 0, reopenSkipped = 0;   // 1.7.3.41: the clean reopen is rate limited
         DWORD waitFrom = 0;                        // 1.7.3.41: when this slot started waiting for the host to report ready
         DWORD lastLive = 0xFFFFFFFF;               // 1.7.3.41: the state last published as LiveVstSlot<n>
         volatile LONG resync;   // 1.7.3.40: set by the sound thread when a slot missed and then answered: reopen it clean
-        VstSlotState() : sh(0), map(0), req(0), done(0), proc(0), ready(0), busy(0), state(0), tries(0), retryAt(0), okTicks(0),
-                         missSum(0), blockSum(0), delay(0), resync(0) { mmvl_client_reset(&vc); }
+        VstSlotState() : sh(0), map(0), req(0), done(0), proc(0), ready(0), busy(0), state(0), retryAt(0), okTicks(0),
+                         missSum(0), blockSum(0), delay(0), resync(0) { mmvl_client_reset(&vc); mmslot_clear(&counts); }
     };
     VstSlotState m_vst[4];
     volatile LONG m_vstBusy = 0;
@@ -439,6 +479,9 @@ public:
     bool m_vstSlotOn[4];
     wchar_t m_vstPlugin[4][MAX_PATH];
     int m_vstCountSeen = -1;
+    bool m_vstChainOk = false;   // 1.7.3.43: did the last VstChain read work? A failed one keeps the order already in use
+    DWORD m_vstReloadSeen[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };   // 1.7.3.43: the reload sequence last seen
+    wchar_t m_vstPluginSeen[4][MAX_PATH];                                               // 1.7.3.43: the plugin name last seen
     static int ChainDecode(LONG w, int* order) { int n = 0; for (int k = 0; k < 4; k++) { int b = (w >> (8 * k)) & 0xFF; if (!b || b > 4) break; order[n++] = b - 1; } return n; }
     int ChainNow(int* order) { return ChainDecode(InterlockedCompareExchange(&m_vstChainWord, 0, 0), order); }
     /* 1.7.3.41: "is this slot running?", asked under the slot guard. It reads the shared block, so it must be the
@@ -461,7 +504,7 @@ public:
             else YieldProcessor();
         }
     }
-    void VstState(DWORD st) { static DWORD last = 0xFFFFFFFF; if (st != last) { last = st; LiveSet(L"LiveVstState", st); ApoLog("VST chain state (0 off, 1 running, 3 a slot gave up, 4 a slot could not start)", st); } }
+    void VstState(DWORD st) { static DWORD last = 0xFFFFFFFF; if (st != last) { last = st; LiveSet(L"LiveVstState", st); ApoLog("VST chain state (0 off, 1 running, 3 a slot is between tries, 4 a slot could not start, 5 a slot stopped for good, 6 a slot's host could not run)", st); } }
 
     // 1.7.3.35: which host can load this plugin. The file's own PE header says it: 0x14c is 32-bit, 0x8664 is 64-bit.
     // A 32-bit plugin in a 64-bit host simply fails to load, so the bitness has to be read before the host is started.
@@ -485,13 +528,18 @@ public:
             if (ReadFile(f, m, 2, &got, 0) && got == 2) machine = (unsigned short)(m[0] | (m[1] << 8));
         }
         CloseHandle(f);
-        return machine == 0x014c;
+        /* 1.7.3.43: the answer itself comes from apo/mm_host_pick.h, which tests-linux/host_pick_test.c checks, and it is
+           logged so a 32-bit plugin can be told apart from a 64-bit one in the filter log without guessing. */
+        ApoLog(mmhost_is32(machine) ? "VST chain: the plugin is 32-bit, so MicTuneVstHost32.exe is needed"
+                                    : "VST chain: the plugin reads as 64-bit, so MicTuneVstHost.exe is needed", machine);
+        return mmhost_is32(machine) != 0;
     }
 
     // worker thread: the chain's order, which slots are on, and each slot's plugin file
     void VstReadChain() {
         wchar_t buf[128]; int order[4]; int n = 0;
-        if (ReadApoStr(L"VstChain", buf, 128) && buf[0]) {
+        bool chainRead = ReadApoStr(L"VstChain", buf, 128) != 0;
+        if (chainRead && buf[0]) {
             const wchar_t* p = buf;
             while (*p && n < 4) {
                 while (*p == L' ' || *p == L',') p++;
@@ -501,18 +549,52 @@ public:
                 if (!dup) order[n++] = v;
                 while (*p && *p != L',') p++;
             }
-        } else { order[0] = 0; n = 1; }   // an older app writes only VstPlugin: that is slot 1
-        LONG word = 0;
-        for (int k = 0; k < n; k++) word |= (LONG)(order[k] + 1) << (8 * k);
-        InterlockedExchange(&m_vstChainWord, word);
+        } else if (chainRead || !m_vstChainOk) {
+            order[0] = 0; n = 1;   // an older app writes only VstPlugin: that is slot 1
+        } else {
+            /* 1.7.3.43: the read failed, but it has worked before, so this is a registry hiccup and not an empty chain.
+               Collapsing to slot 1 here made slots 2 to 4 unwanted for a step, which closed them and cleared their
+               counts, a give-up included. The order the chain already has is kept instead. */
+            n = -1;
+        }
+        m_vstChainOk = chainRead;
+        if (n >= 0) {
+            LONG word = 0;
+            for (int k = 0; k < n; k++) word |= (LONG)(order[k] + 1) << (8 * k);
+            InterlockedExchange(&m_vstChainWord, word);
+        }
         for (int k = 0; k < 4; k++) {
             wchar_t nm[32];
             _snwprintf(nm, 32, L"VstSlotOn%d", k + 1);
             m_vstSlotOn[k] = ReadApoDword(nm, 1) != 0;      // a slot in the chain is on unless it says otherwise
             _snwprintf(nm, 32, L"VstPlugin%d", k + 1);
-            if (!ReadApoStr(nm, m_vstPlugin[k], MAX_PATH)) {
-                if (k == 0) ReadApoStr(L"VstPlugin", m_vstPlugin[k], MAX_PATH);   // the old single-plugin value
-                else m_vstPlugin[k][0] = 0;
+            /* 1.7.3.43: read into a scratch name and copy it in only when the read worked. ReadApoStr empties the buffer
+               before it tries, so a registry hiccup used to leave the name empty for one step: the slot looked unwanted,
+               was closed, and its crash count was cleared, which could wipe a give-up. The name is kept on a failed read. */
+            { wchar_t got[MAX_PATH];
+              bool have = ReadApoStr(nm, got, MAX_PATH) != 0;
+              if (!have && k == 0) have = ReadApoStr(L"VstPlugin", got, MAX_PATH) != 0;   // the old single-plugin value
+              if (have) wcscpy(m_vstPlugin[k], got);
+            }
+            /* 1.7.3.43: the app's Try again writes VstReloadSeq<n> and choosing a plugin writes VstPlugin<n>, and before
+               this neither reached a slot that had given up: the host reads the sequence itself, but the count that keeps
+               a slot closed lives here, so the slot stayed closed for the rest of the session and the window's promise to
+               try it once more was not kept. Both are watched for every slot; a change closes the slot and clears its
+               count, so the next step opens it again with whatever the app has now. */
+            { wchar_t rn[32]; _snwprintf(rn, 32, L"VstReloadSeq%d", k + 1);
+              /* 0xFFFFFFFF as the fallback: a read that failed is skipped entirely. A plain 0 would look like a change
+                 from any other value and would clear the slot's count on a registry hiccup. */
+              DWORD seq = ReadApoDword(rn, 0xFFFFFFFFu);
+              bool seen = m_vstReloadSeen[k] != 0xFFFFFFFFu;
+              bool changed = seq != 0xFFFFFFFFu && (seq != m_vstReloadSeen[k] || wcscmp(m_vstPlugin[k], m_vstPluginSeen[k]) != 0);
+              if (seq != 0xFFFFFFFFu) m_vstReloadSeen[k] = seq;
+              wcscpy(m_vstPluginSeen[k], m_vstPlugin[k]);
+              if (changed && seen) {
+                  VstSlotState& v = m_vst[k];
+                  if (v.ready || v.sh) VstClose(k);
+                  mmslot_clear(&v.counts); v.okTicks = 0; v.retryAt = 0; v.state = 0; v.waitFrom = 0;
+                  ApoLog("VST chain: the app asked for a slot to be tried again (Try again, or a new plugin), so its count is cleared and the slot is opened again", k + 1);
+              }
             }
         }
     }
@@ -538,7 +620,7 @@ public:
         while (n && path[n - 1] != L'\\') n--;
         path[n] = 0;
         bool is32 = PluginIs32(m_vstPlugin[i]);
-        wcscat(path, is32 ? L"MicTuneVstHost32.exe" : L"MicTuneVstHost.exe");
+        wcscat(path, mmhost_exe(is32 ? 1 : 0));
         if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) { ApoLog(is32 ? "VST chain: MicTuneVstHost32.exe not found beside the filter" : "VST chain: MicTuneVstHost.exe not found beside the filter"); return false; }
         SECURITY_ATTRIBUTES sa; sa.nLength = sizeof sa; sa.lpSecurityDescriptor = 0; sa.bInheritHandle = TRUE;
         v.map = CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0, (DWORD)sizeof(MMVLShared), 0);
@@ -546,7 +628,13 @@ public:
         if (!v.map || !v.req || !v.done) { VstCloseHandles(i); return false; }
         v.sh = (MMVLShared*)MapViewOfFile(v.map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(MMVLShared));
         if (!v.sh) { VstCloseHandles(i); return false; }
-        mmvl_init(v.sh); mmvl_client_reset(&v.vc); v.sh->sampleRate = (float)m_rate;
+        mmvl_init(v.sh);
+        /* 1.7.3.43: -1 means "no host has touched this". A host from this build writes 0 as soon as it has checked the
+           block, and 1 as its very last act; a host from an older build never writes it at all, so it stays -1 and a
+           clean exit code of 0 still means "idle end", the 1.7.3.42 rule. That way a plugin calling exit(0) is only
+           counted as a crash where the host could say so. */
+        v.sh->cleanExit = -1;
+        mmvl_client_reset(&v.vc); v.sh->sampleRate = (float)m_rate;
         // 1.7.3.33: the stream's real block size, before the host loads anything. A look-ahead limiter sizes its buffer
         // from it, and telling it 4096 when the stream runs 480 was 85 ms of delay instead of 10.
         v.sh->blockFrames = m_maxFrames;
@@ -615,7 +703,7 @@ public:
         m_vstOn = want;
         if (!want) {
             if (m_vstCountSeen >= 0 || m_vst[0].sh || m_vst[0].ready) VstCloseAll();
-            m_vstCountSeen = -1; for (int i = 0; i < 4; i++) { m_vst[i].tries = 0; m_vst[i].okTicks = 0; m_vst[i].retryAt = 0; }
+            m_vstCountSeen = -1; for (int i = 0; i < 4; i++) { mmslot_clear(&m_vst[i].counts); m_vst[i].okTicks = 0; m_vst[i].retryAt = 0; }
             /* 1.7.3.41: with the chain off, no slot has a state to report. Leaving the last one published made the window
                show a failure that is not happening. */
             for (int i = 0; i < 4; i++) if (m_vst[i].lastLive != 0) {
@@ -627,12 +715,12 @@ public:
         VstReadChain();
         int chainOrder[4]; int chainN = ChainNow(chainOrder);
         LiveSet(L"LiveVstSlots", (DWORD)chainN);
-        int running = 0, gaveUp = 0, couldNot = 0;
+        int running = 0, gaveUp = 0, couldNot = 0, stopped = 0;   // 1.7.3.43: stopped = gave up for good (state 5)
         for (int i = 0; i < 4; i++) {
             VstSlotState& v = m_vst[i];
             if (!VstSlotWanted(i)) {
                 if (v.ready || v.sh) VstClose(i);
-                v.tries = 0; v.okTicks = 0; v.retryAt = 0; v.state = 0; v.waitFrom = 0;
+                mmslot_clear(&v.counts); v.okTicks = 0; v.retryAt = 0; v.state = 0; v.waitFrom = 0;
                 /* 1.7.3.41: a slot that is not wanted must not keep its last failure published, or the window promises
                    a retry that will never come. */
                 if (v.lastLive != 0) { v.lastLive = 0; wchar_t nm[32]; _snwprintf(nm, 32, L"LiveVstSlot%d", i + 1); LiveSet(nm, 0); }
@@ -654,15 +742,63 @@ public:
                 }
                 ApoLog("VST chain: a slot missed a block and then answered, so it is reopened clean", v.vc.totalMisses);
                 v.lastReopen = nowT ? nowT : 1; v.reopenSkipped = 0;
-                VstClose(i); v.tries = 0; v.okTicks = 0; v.retryAt = 0; v.state = 0;
+                VstClose(i); mmslot_clear(&v.counts); v.okTicks = 0; v.retryAt = 0; v.state = 0;
                 continue;
             }
             if (v.ready) {
                 bool dead = v.proc && WaitForSingleObject(v.proc, 0) == WAIT_OBJECT_0;
                 if (dead || v.vc.failed) {
-                    ApoLog(dead ? "VST chain: a slot's process exited, that slot stays dry, new try in 3 s" : "VST chain: a slot had too many late blocks, that slot stays dry, new try in 3 s", v.vc.totalMisses);
+                    /* 1.7.3.43: the sound is contained (the host is its own process, and this slot keeps the dry sound), but
+                       the restarts used to go on for ever. The count and the give-up now live in apo/mm_vst_slot.h, which
+                       tests-linux/vst_slot_test.c drives over a simulated minute.
+                       The review of the first cut found two things wrong here, both now fixed by that header:
+                        - the give-up wrote 0xFFFFFFFF into retryAt as a "never", and the retry test treats that as a time
+                          that has already passed, so the slot reopened on the very next step (55 host starts in 60 s).
+                        - late blocks and a host process exiting went through one counter, so three late episodes inside a
+                          minute of clean running stopped a plugin that had never faulted. Only a real process exit counts
+                          toward MMCHAIN_CRASH_LIMIT now; late blocks keep their own count and their own ladder. */
+                    DWORD nowT = GetTickCount();
+                    /* 1.7.3.43: a host that ended itself is not a crash. The host has a designed self-exit: it returns 0
+                       when the filter has sent it no block for 4 s (apo/MicTuneVstHost.c, the heartbeat watchdog, then
+                       MarkCleanEnd). Silence on the microphone, a paused stream or push-to-talk between transmissions is
+                       enough, and counting those as crashes stopped a healthy plugin for good. A crash leaves through the
+                       host's unhandled-exception filter, so its exit code is not zero. */
+                    int kind = MMSTOP_LATE;
+                    DWORD code = 1;
+                    if (dead) {
+                        if (!GetExitCodeProcess(v.proc, &code)) code = 1;   // unknown: treat it as a crash, the cautious way
+                        /* 1.7.3.43: exit code 0 alone is not proof of a clean end: a plugin that calls exit(0) from its own
+                           code leaves with 0 as well, and counting that as an idle end would restart it every 3 s for the
+                           whole session with nothing able to stop it. The host sets cleanExit as its last act, so a 0
+                           without that flag is a plugin's own exit and is counted as a crash. */
+                        /* 1 = the host ended itself, 0 = a plugin called exit(0), -1 = an older host that never wrote
+                           the field, which keeps the 1.7.3.42 rule of "exit code 0 means it ended itself". */
+                        int ce = v.sh ? v.sh->cleanExit : -1;
+                        bool hostEndedItself = ce == 1 || ce == -1;
+                        /* 1.7.3.43: exit code 3 or 4 is the host refusing the block it was given (no section, or a
+                           version it does not speak), not a plugin crash. That is a SoundSetup that needs Setup run
+                           again, and the plugin must not be blamed for it. */
+                        kind = (code == 3 || code == 4) ? MMSTOP_REFUSED : ((code == 0 && hostEndedItself) ? MMSTOP_IDLE : MMSTOP_EXIT);
+                    }
                     v.missSum += v.vc.totalMisses; v.blockSum += v.vc.blocks;
-                    VstClose(i); v.tries++; v.okTicks = 0; v.retryAt = GetTickCount() + (v.tries >= 6 ? 30000 : 3000); v.state = 3;
+                    VstClose(i);
+                    v.okTicks = 0;
+                    /* the header is plain C and DWORD is not unsigned on every build, so the retry time goes through an
+                       unsigned and is written back */
+                    unsigned retry = v.retryAt;
+                    int stop = mmslot_on_stop(&v.counts, kind, (unsigned)nowT, &retry);
+                    v.retryAt = retry;
+                    v.state = stop == 1 ? 5 : (stop == 2 ? 6 : 3);
+                    if (stop == 2) {
+                        ApoLog("VST chain: the VST host for a slot could not run, usually because it is from another build of SoundSetup than the filter; that slot is not tried again, and running Setup again puts a matching host in place (host exit code)", (DWORD)code);
+                    } else if (stop == 1) {
+                        ApoLog("VST chain: a slot's host has crashed three times without a minute of clean running between them, so that slot is stopped for good; untick and retick the slot, or choose the plugin again, to try it once more (crashes since the last clean minute)", v.counts.crashes);
+                    } else {
+                        ApoLog(kind == MMSTOP_IDLE ? "VST chain: a slot's host ended by itself, as it is built to, because no block reached it for 4 s (a stream that stopped running: paused, or nothing capturing); that is not counted as a crash, and a new try follows (ms from now)"
+                                  : kind == MMSTOP_EXIT ? "VST chain: a slot's host crashed, that slot stays dry, a new try follows (ms from now)"
+                                  : "VST chain: a slot had too many late blocks, that slot stays dry, a new try follows (ms from now)",
+                               (LONG)(v.retryAt - nowT));
+                    }
                 } else if (!v.sh->hostReady) {
                     /* 1.7.3.41: the host process is alive but has not reported the plugin ready. A plugin that hangs
                        inside its own load left it that way for ever, and this counted as a running slot while the sound
@@ -677,7 +813,7 @@ public:
                 } else {
                     v.waitFrom = 0;
                     v.sh->apoBeat++; v.state = 1; v.delay = v.sh->pluginDelay > 0 ? v.sh->pluginDelay : 0;
-                    if (++v.okTicks >= 120) { v.tries = 0; v.okTicks = 120; }
+                    if (++v.okTicks >= MMSLOT_OK_TICKS) { v.okTicks = MMSLOT_OK_TICKS; mmslot_healthy(&v.counts, v.okTicks); }
                 }
             } else if (v.sh || v.map || v.proc) {
                 /* 1.7.3.41: the last close did not get the slot guard back, so this slot still owns its mapping and its
@@ -686,11 +822,22 @@ public:
                 if (v.state != 4) ApoLog("VST chain: a slot is still closing, so the next try waits for it", 0);
                 VstClose(i);
                 v.retryAt = GetTickCount() + 1000;
-                v.state = 0;
-            } else if (v.retryAt == 0 || (LONG)(GetTickCount() - v.retryAt) >= 0) {
-                if (VstOpen(i)) { v.sh->apoBeat++; v.state = 1; v.waitFrom = 0; }
-                else { if (v.tries < 1000) v.tries++; v.retryAt = GetTickCount() + (v.tries >= 6 ? 30000 : 3000); v.state = v.tries >= 3 ? 4 : 0; }
-            } else if (v.tries >= 6 && v.state != 4) v.state = 3;
+                /* 1.7.3.43: a slot that has given up stays at 5 here. Writing 0 for this one step showed the window a
+                   slot that is merely off, and the next step put 5 back. */
+                if (!v.counts.gaveUp) v.state = 0;
+            } else if (mmslot_may_open(&v.counts, (unsigned)GetTickCount(), (unsigned)v.retryAt)) {
+                /* 1.7.3.43: a slot that gave up never reaches here (mmslot_may_open says no), so the retry time is only
+                   ever a real time and there is no "never" marker to be read as one. */
+                if (VstOpen(i)) { v.sh->apoBeat++; v.state = 1; v.waitFrom = 0; v.counts.openFails = 0; }   // 1.7.3.43: the host started, so the "could not start" count is over
+                else {
+                    /* a host that could not be started at all is not a crash: it never ran. Its own count, its own
+                       "could not start" state after three tries, and a minute of clean running clears it like the others
+                       (mmslot_healthy), so a slot that failed to open once does not carry that count for ever. */
+                    unsigned retry = v.retryAt;
+                    v.state = mmslot_on_open_fail(&v.counts, (unsigned)GetTickCount(), &retry);
+                    v.retryAt = retry;
+                }
+            } else if (v.counts.gaveUp && v.state != 5) v.state = 5;
             /* 1.7.3.41: the app's only picture of a slot is the report file, and the host writes that when it loads the
                plugin, so a slot that failed while it was running still read as loaded. Each slot's live state goes into
                the registry here, on change only, and the app prefers it (Vst.SlotLiveState). */
@@ -700,13 +847,15 @@ public:
                 v.lastLive = v.state;
                 LiveSet(nm, v.state);
             }
-            if (v.state == 1) running++; else if (v.state == 3) gaveUp++; else if (v.state == 4) couldNot++;
+            if (v.state == 1) running++; else if (v.state == 5) stopped++; else if (v.state == 3) gaveUp++; else if (v.state == 4 || v.state == 6) couldNot++;
         }
         m_vstCountSeen = chainN;
-        VstState(running > 0 ? 1 : (couldNot > 0 ? 4 : (gaveUp > 0 ? 3 : 0)));
+        VstState(running > 0 ? 1 : (couldNot > 0 ? 4 : (stopped > 0 ? 5 : (gaveUp > 0 ? 3 : 0))));
     }
     void StartWorker() {
-        if (m_thread) return;
+        /* 1.7.3.43: the stuck flag is checked before the thread handle. A worker that did not stop leaves m_thread set
+           as well, and the old order returned on that first, so the "no second worker" note was never written and the
+           object looked as if it had a worker. */
         if (m_workerStuck) {
             /* 1.7.3.41: never a second worker after one would not stop, and say so once instead of leaving a chain that
                is silently dead. The slots are published as "could not start" so the window shows it too. */
@@ -720,6 +869,7 @@ public:
             VstState(4);
             return;
         }
+        if (m_thread) return;
         m_stageSeq = 0; m_seenSeq = 0;
         m_stopEv = CreateEventW(0, TRUE, FALSE, 0);
         m_workerDone = CreateEventW(0, TRUE, FALSE, 0);   // 1.7.3.40: set by the worker as its last act
@@ -736,16 +886,48 @@ public:
        using. The cost of the bound is that the release Windows tears a stream down on can block for up to 20 s before
        giving up, which is the deliberate trade against that crash. */
     static const DWORD StopWaitMs = 20000;
+    /* 1.7.3.43: a re-lock happens inside Windows' stream setup, so it may not hold the audio engine for 20 s. It gets
+       2 s, and if the worker has not stopped by then the lock is refused and the old worker is left running: the stream
+       carries on with it instead of the object being marked stuck for good over a teardown that was merely slow. */
+    static const DWORD RelockStopMs = 2000;
+    static const DWORD RelockGraceMs = 3000;   // 1.7.3.43: longer than the worker's worst-case exit path, which is one shared 1.6 s VstCloseAll plus the publishing around it
     static const DWORD ReopenMinMs = 30000;   // 1.7.3.41: a clean reopen costs a plugin load, so one per 30 s at most
-    bool StopWorker() {
+    bool StopWorker(DWORD waitMs = StopWaitMs, bool markStuck = true) {
         if (!m_thread) return true;
         SetEvent(m_stopEv);
         /* 1.7.3.40: wait for the worker to say it is finished, not for a guessed time. The worker sets this last, after
            VstCloseAll, so nothing below can run while it is still inside the chain. */
-        DWORD w = m_workerDone ? WaitForSingleObject(m_workerDone, StopWaitMs) : WaitForSingleObject(m_thread, StopWaitMs);
+        DWORD w = m_workerDone ? WaitForSingleObject(m_workerDone, waitMs) : WaitForSingleObject(m_thread, waitMs);
         if (w != WAIT_OBJECT_0) {
-            m_workerStuck = true;
-            ApoLog("the VST worker did not stop within the wait; its handles and buffers are kept and no new worker will start (wait result)", w);
+            if (markStuck) {
+                m_workerStuck = true;
+                ApoLog("the VST worker did not stop within the wait; its handles and buffers are kept and no new worker will start (wait result)", w);
+            } else {
+                /* 1.7.3.43: the stop request is withdrawn before returning. The event was set before the wait, and the
+                   worker only leaves its loop when it sees it, so without this the worker that was still inside a step
+                   would finish the step, exit and close the whole chain, and nothing would start another one: a locked
+                   stream with no settings thread and no VST, while the window went on showing the chain as running. */
+                if (m_stopEv) ResetEvent(m_stopEv);
+                /* 1.7.3.43: withdrawing cannot recall a stop the worker has already taken. An idle worker sees the event
+                   at once and is already inside its exit path (VstCloseAll alone is about 1.6 s), so it gets a bounded
+                   grace to finish. If it does, the object is clean: the handles go, and the caller carries on with the
+                   normal setup and a fresh worker. Only a worker still alive after both waits is refused. */
+                bool ended = m_workerDone && WaitForSingleObject(m_workerDone, RelockGraceMs) == WAIT_OBJECT_0;
+                if (ended) {
+                    CloseHandle(m_thread); m_thread = 0; CloseHandle(m_stopEv); m_stopEv = 0;
+                    if (m_workerDone) { CloseHandle(m_workerDone); m_workerDone = 0; }
+                    ApoLog("the VST worker finished while the short re-lock wait was running out; it had already taken the stop, so the object is clean and the stream is set up again with a new worker (ms of grace)", RelockGraceMs);
+                    return true;
+                }
+                /* one last look: it may have finished between the grace running out and this line */
+                if (m_workerDone && WaitForSingleObject(m_workerDone, 0) == WAIT_OBJECT_0) {
+                    CloseHandle(m_thread); m_thread = 0; CloseHandle(m_stopEv); m_stopEv = 0;
+                    if (m_workerDone) { CloseHandle(m_workerDone); m_workerDone = 0; }
+                    ApoLog("the VST worker finished just after the grace ran out; the object is clean and the stream is set up again with a new worker", 0);
+                    return true;
+                }
+                ApoLog("the VST worker is still running after the short re-lock wait and the grace, so the stop request is withdrawn, it carries on, and this lock is refused (ms waited)", waitMs);
+            }
             return false;
         }
         CloseHandle(m_thread); m_thread = 0; CloseHandle(m_stopEv); m_stopEv = 0;
@@ -806,6 +988,7 @@ public:
         // sample (or anything else) heals on a stream reset instead of lasting until a restart.
         if (!m_passthrough) {
             for (UINT32 c = 0; c < m_channels && c < 8; c++) { memset(&m_voice[c], 0, sizeof m_voice[c]); mmv_set(&m_voice[c], &m_params, m_rate); }
+            m_voiceReady = true;
             // 1.7.3.25: this zeroes the hum canceler too (mm_chain_set rebuilds it from zero state), so a device
             // change or a stream restart starts it over instead of carrying a lock from the previous device.
             memset(&m_chain, 0, sizeof m_chain); mm_chain_set(&m_chain, &m_set, (float)m_rate);
@@ -827,8 +1010,8 @@ public:
             /* 1.7.3.40: the delay comes from the worker's cached copy, not from the shared memory, so this cannot read a
                pointer the worker is unmapping (and it no longer has to take the slot guard to report a number). */
             { int order[4]; int n = ChainNow(order); for (int k = 0; k < n; k++) { int i = order[k]; int d = m_vst[i].delay; if (d > 0) frames += d; } }
-            if (m_params.on || mmv_active(&m_voice[0])) {
-                frames += m_voice[0].configured ? mmv_latency(&m_voice[0])
+            if (m_params.on || (m_voiceReady && mmv_active(&m_voice[0]))) {
+                frames += (m_voiceReady && m_voice[0].configured) ? mmv_latency(&m_voice[0])
                           : (MMV_N - 1) + (m_params.declick ? MMV_CLICK_LOOKAHEAD : 0) + (int)(0.005 * rate);
             }
             *pTime = (HNSTIME)((long long)frames * 10000000LL / (long long)rate);
@@ -909,6 +1092,9 @@ public:
         LiveSet(L"LiveHumCancelF0X100", 0);
         LiveSet(L"LiveHumCancelHarmonics", (DWORD)m_chain.hum.n);
 #endif
+        /* 1.7.3.43: only the filter for the active microphone writes the heartbeat, so only it may put it back to 0. A
+           filter starting for another microphone used to zero the number the active one was publishing. */
+        if (!m_endpointOff) LiveSet(L"LiveVstWorkerTicks", 0);
         LiveSetStr(L"FilterVersion", MT_FILTER_VERSION);
         /* 1.7.3.41: a value left in the registry by the previous session would report a failure that has not happened
            yet, so all four slot states start at "off". */
@@ -931,39 +1117,128 @@ public:
     // for this rate and channel count, the scratch copy the safety check compares against, and the settings worker.
     // A format MicTune cannot work on means "pass the sound through", never a failed stream.
     STDMETHOD(LockForProcess)(UINT32 nIn, APO_CONNECTION_DESCRIPTOR** ppIn, UINT32 nOut, APO_CONNECTION_DESCRIPTOR** ppOut) override {
-        if (m_locked) return APOERR_APO_LOCKED; if (nIn < 1 || nOut < 1 || !ppIn || !ppOut) return E_INVALIDARG;
+        /* 1.7.3.43: Windows asks for a lock again when a stream restarts (a volume or mute change, a device switch), and
+           it does not always unlock first. Answering APOERR_APO_LOCKED there left the object with no worker for the rest
+           of its life: no settings thread, no VST host, nothing in the logs, and the window still saying VST is on. A
+           second lock is now taken as what it is, a restart: the old worker is stopped and a new one starts. */
+        ApoLog("LockForProcess called; already locked (1 = a restart)", m_locked ? 1 : 0, 0, 0, 0);
+        if (m_locked) {
+            /* 1.7.3.43: if the old worker will not stop, this lock fails instead of going on. Claiming a stream that
+               has no settings thread is what the batch exists to remove, and the object is still locked from Windows'
+               point of view, so the answer says exactly that. */
+            if (!StopWorker(RelockStopMs, false)) {
+                ApoLog("LockForProcess: a re-lock, and the old worker did not stop within the short wait, so this lock is refused rather than reporting a stream that has no worker", 0, 0, 0, 0);
+                return APOERR_APO_LOCKED;
+            }
+            m_locked = false;
+            ApoLog("LockForProcess: a re-lock, so the old worker was stopped and the stream is set up again", 0, 0, 0, 0);
+        }
+        if (nIn < 1 || nOut < 1 || !ppIn || !ppOut) return E_INVALIDARG;
         APO_CONNECTION_DESCRIPTOR* in0 = ppIn[0];
         IAudioMediaType* t = in0 ? in0->pFormat : 0; UNCOMPRESSEDAUDIOFORMAT fmt;
         bool fmt_ok = false;
+        /* 1.7.3.43: everything a block reads is republished inside ONE seqlock window: the channel count, the DSP state
+           and the safety buffer pair. The channel count used to be written outside it, so a block could take its float
+           count from the old channel count and then call the DSP with the new one. */
+        InterlockedIncrement(&m_scratchSeq);            // odd: reconfiguring
+        InterlockedExchange(&m_reconfiguring, 1);
         m_passthrough = true; // anything unexpected: leave the sound alone and never fail the stream
+        /* 1.7.3.43: the channel count this lock sets up, captured here and published from this local. IsInputFormatSupported
+           writes m_channels outside this window, so re-reading it later could publish a number this lock never set up. */
+        UINT32 fmtCh = m_channels;
+        bool logNoBuffer = false, ringWasFull = false;   /* 1.7.3.43: set inside the window, logged outside it */
+        size_t wantPub = 0;
+        m_lockSeq++;   /* 1.7.3.43: which reconfiguration this is, so a retired buffer can be aged by locks, not only by blocks */
         if (t && SUCCEEDED(t->GetUncompressedAudioFormat(&fmt)) && fmt.dwBytesPerSampleContainer == 4 &&
             fmt.guidFormatType == IeeeFloatSubtype && fmt.dwSamplesPerFrame >= 1 && fmt.dwSamplesPerFrame <= 8) {
             m_passthrough = false; fmt_ok = true;
-            m_channels = fmt.dwSamplesPerFrame;
+            fmtCh = fmt.dwSamplesPerFrame;
+            m_channels = fmtCh;
             double rate = (double)fmt.fFramesPerSecond;
             if (rate <= 0) rate = 48000;
             m_rate = rate;
-            // the Windows audio engine always hands APOs 32-bit float, which is what mm_voice takes
-            for (UINT32 c = 0; c < m_channels && c < 8; c++) mmv_set(&m_voice[c], &m_params, rate);
-            memset(&m_chain, 0, sizeof m_chain);
-            mm_chain_set(&m_chain, &m_set, (float)rate);
+            /* 1.7.3.43: the DSP state is NOT rebuilt here. The window only gates what a block reads through the seqlock,
+               so a block already inside mma_process would have seen a zeroed chain and the fallback would have replaced
+               its sound: a click on every stream restart. The rate and channel count are published here, and the sound
+               thread re-initialises the DSP at the top of its next block, the way TakeNewSettings applies everything
+               else. */
+            m_dspRate = rate; m_dspChannels = fmtCh;
+            InterlockedExchange(&m_dspPending, 1);
         }
-        ApoLog("LockForProcess; float format ok / channels / frames / in,out count", fmt_ok, m_channels, in0 ? in0->u32MaxFrameCount : 0, (nIn << 16) | nOut);
-        LiveSet(L"LiveLockChannels", fmt_ok ? m_channels : 0);
-        if (m_mono && !m_passthrough && m_channels >= 2) ApoLog("mono mix active; weights left x1000 / right x1000", (DWORD)(m_wl * 1000), (DWORD)(m_wr * 1000), m_channels, 0);
-        if (m_mono && !m_passthrough && m_channels < 2) ApoLog("mono is on, but the stream has 1 channel: nothing to mix, it is mono already", m_channels, 0, 0, 0);
+        m_maxFrames = ppIn[0] ? ppIn[0]->u32MaxFrameCount : 0;   /* 1.7.3.33: the real block size, for the VST host */
+        /* 1.7.3.43: the buffer the safety check compares against is rebuilt only when its size really changed, and the new
+           one is allocated first and swapped in inside the seqlock window opened above. It used to be freed and rebuilt
+           on every lock; before this batch a second lock returned at once, so that path could only run after an unlock.
+           Now that a re-lock is a stream restart it can run while the sound thread is still inside the previous block, so
+           every replaced buffer goes into the retired ring and is freed only in the destructor. */
+        {
+            size_t want = (!m_passthrough && m_maxFrames > 0 && m_maxFrames <= 192000) ? (size_t)m_maxFrames * fmtCh : 0;
+            wantPub = want;
+            if (want != m_scratchFloats) {
+                /* the window is the one opened above: the pair changes inside it, with the channel count */
+                /* 1.7.3.43: a full ring is reused, not grown. The oldest retired buffer is eight format changes old, so
+                   no block can be inside it, and reusing it keeps the memory bounded however many re-locks a stream
+                   makes. Allocating a new one each time leaked a buffer per re-lock once the ring was full. */
+                float* fresh = 0;
+                if (want) {
+                    /* 1.7.3.43: the same age test as the eviction path. A buffer retired less than two blocks ago could
+                       still have a block inside it, so it is not reused either. */
+                    if (m_retiredN >= RetiredMax && m_retiredCap[0] >= want && (int)(m_lockSeq - m_retiredAt[0]) >= 2) {
+                        fresh = m_retired[0];
+                        for (int k = 1; k < RetiredMax; k++) { m_retired[k - 1] = m_retired[k]; m_retiredCap[k - 1] = m_retiredCap[k]; m_retiredAt[k - 1] = m_retiredAt[k]; }
+                        m_retiredN--;
+                    } else fresh = new (std::nothrow) float[want];
+                }
+                if (want && !fresh) {
+                    /* out of memory: the buffer that is there is kept. It still guards every block that fits in it. */
+                    logNoBuffer = true;   /* logged after the window closes */
+                } else {
+                    float* old = m_scratch;
+                    size_t capOld = m_scratchFloats;
+                    m_scratch = fresh; m_scratchFloats = want;
+                    /* the replaced buffer is kept, not freed: a block may still be inside it. The ring is freed in the
+                       destructor. On overflow the oldest pointer is dropped WITHOUT freeing it: it is a leak of one
+                       buffer, and the alternative is freeing memory a block may still be copying into. */
+                    if (old) {
+                        if (m_retiredN < RetiredMax) { m_retiredAt[m_retiredN] = m_lockSeq; m_retiredCap[m_retiredN] = capOld; m_retired[m_retiredN++] = old; }
+                        else {
+                            /* 1.7.3.43: an evicted buffer is freed only once two reconfigurations have passed since it
+                               was retired. A block can only be inside a buffer from the current or the previous
+                               generation, so two is already more than enough, and it works whether blocks are flowing or
+                               not. Before that it is dropped without freeing, because freeing memory a block may be
+                               copying into is the worse fault. */
+                            if ((int)(m_lockSeq - m_retiredAt[0]) >= 2) {
+                                delete[] m_retired[0];
+                            } else {
+                                ringWasFull = true;   /* logged after the window closes */
+                            }
+                            for (int k = 1; k < RetiredMax; k++) { m_retired[k - 1] = m_retired[k]; m_retiredAt[k - 1] = m_retiredAt[k]; m_retiredCap[k - 1] = m_retiredCap[k]; }
+                            m_retired[RetiredMax - 1] = old;
+                            m_retiredAt[RetiredMax - 1] = m_lockSeq;
+                            m_retiredCap[RetiredMax - 1] = capOld;
+                        }
+                    }
+                }
+            }
+            /* published with the pair, inside the same window, so a block never mixes one with the other */
+            m_scratchChannels = fmtCh;
+            InterlockedExchange(&m_reconfiguring, 0);
+            InterlockedIncrement(&m_scratchSeq);            // even: done
+        }
+        if (logNoBuffer) ApoLog("LockForProcess: could not allocate the safety buffer, so the one already there is kept (floats wanted)", (DWORD)wantPub);
+        if (ringWasFull) ApoLog("LockForProcess: a retired buffer is still recent, so the oldest is left allocated rather than reused or freed under a block (buffers kept)", (DWORD)RetiredMax);
+        /* 1.7.3.43: the log and registry writes are OUTSIDE the window. They take hundreds of microseconds to
+           milliseconds, and every block inside the window is passed through unprocessed, so they have no business there:
+           only the channel count, the buffer swap, m_scratchChannels and the two increments are inside. */
+        ApoLog("LockForProcess; float format ok / channels / frames / in,out count", fmt_ok, fmtCh, in0 ? in0->u32MaxFrameCount : 0, (nIn << 16) | nOut);
+        LiveSet(L"LiveLockChannels", fmt_ok ? fmtCh : 0);
+        if (m_mono && !m_passthrough && fmtCh >= 2) ApoLog("mono mix active; weights left x1000 / right x1000", (DWORD)(m_wl * 1000), (DWORD)(m_wr * 1000), fmtCh, 0);
+        if (m_mono && !m_passthrough && fmtCh < 2) ApoLog("mono is on, but the stream has 1 channel: nothing to mix, it is mono already", fmtCh, 0, 0, 0);
         if (m_endpointOff) ApoLog("this microphone is not the active one; its sound passes through untouched", 0, 0, 0, 0);
         else if (m_profileUsed) ApoLog("per-microphone settings profile in use (Devices key)", 0, 0, 0, 0);
-        if (!m_endpointOff) LiveSet(L"LiveMono", (m_mono && !m_passthrough) ? (m_channels >= 2 ? 2 : 1) : 0);
+        if (!m_endpointOff) LiveSet(L"LiveMono", (m_mono && !m_passthrough) ? (fmtCh >= 2 ? 2 : 1) : 0);
         LiveSet(L"LiveLockFloat", m_passthrough ? 0 : 1);
         LiveSet(L"LiveLockCount", ReadApoDword(L"LiveLockCount", 0) + 1);
-        delete[] m_scratch; m_scratch = 0; m_scratchFloats = 0;
-        m_maxFrames = ppIn[0] ? ppIn[0]->u32MaxFrameCount : 0;   /* 1.7.3.33: the real block size, for the VST host */
-        if (!m_passthrough && ppIn[0]->u32MaxFrameCount > 0 && ppIn[0]->u32MaxFrameCount <= 192000) {
-            m_scratchFloats = (size_t)ppIn[0]->u32MaxFrameCount * m_channels;
-            m_scratch = new (std::nothrow) float[m_scratchFloats];
-            if (!m_scratch) m_scratchFloats = 0;
-        }
         if (!m_passthrough) StartWorker();
         m_locked = true; return S_OK;
     }
@@ -972,29 +1247,61 @@ public:
     // IAudioProcessingObjectRT
     STDMETHOD_(void, APOProcess)(UINT32 nIn, APO_CONNECTION_PROPERTY** ppIn, UINT32 nOut, APO_CONNECTION_PROPERTY** ppOut) override {
         TakeNewSettings();
+        /* 1.7.3.43: a new stream format, re-initialised here on the sound thread so no block can be inside the DSP while
+           it is being zeroed. */
+        if (InterlockedExchange(&m_dspPending, 0)) {
+            for (UINT32 c = 0; c < m_dspChannels && c < 8; c++) mmv_set(&m_voice[c], &m_params, m_dspRate);
+            memset(&m_chain, 0, sizeof m_chain);
+            mm_chain_set(&m_chain, &m_set, (float)m_dspRate);
+            m_voiceReady = true;
+        }
         for (UINT32 i = 0; i < nOut && i < nIn; i++) {
             APO_CONNECTION_PROPERTY* in = ppIn[i];
             UINT32 frames = in->u32ValidFrameCount;
+            /* 1.7.3.43: the whole per-block state is taken ONCE, between two reads of the seqlock word: the channel count
+               and the safety buffer pair. Every use below is the local, so a block can never compute its float count from
+               an old channel count and then call the DSP with a new one. */
+            MMStreamView sv = mmstream_take((volatile long*)&m_scratchSeq, &m_scratch, &m_scratchFloats, &m_scratchChannels);
+            if (!sv.ok) {
+                /* 1.7.3.43: the format was republished while this block was taking its view, so the channel count and the
+                   buffers cannot be trusted together. Nothing is processed. If Windows gave two buffers, the input is
+                   Nothing is written into a second output buffer and it is published as BUFFER_INVALID, so the engine
+                   never reads a buffer nobody wrote. */
+                ppOut[i]->u32ValidFrameCount = frames;
+                if (ppOut[i]->pBuffer != in->pBuffer) {
+                    /* two buffers and nothing written into the output: the engine must not read it as sound. Marking it
+                       invalid is the only safe answer, because no channel count here is tied to this buffer: a count from
+                       an earlier view can be the wrong size for it, and copying with it is how a mono stream came to be
+                       written 480 floats past the end of its output. */
+                    ppOut[i]->u32BufferFlags = (APO_BUFFER_FLAGS)(in->u32BufferFlags & ~(UINT32)BUFFER_VALID);
+                } else {
+                    ppOut[i]->u32BufferFlags = in->u32BufferFlags;
+                }
+                continue;
+            }
+            float* buf = sv.buf;
+            size_t cap = sv.cap;
+            UINT32 ch = sv.channels;
+            size_t n = (size_t)frames * ch;
+            bool guard = buf && n <= cap;
             if (!m_loggedBlock) { m_loggedBlock = true; m_firstFlags = in->u32BufferFlags; m_firstFrames = frames; m_firstSame = ppOut[i]->pBuffer == in->pBuffer; } // logged later, off the sound path
             // 1.7.3.32: the path always runs while the filter is active, not only when a stage is switched on. The
             // chain always runs inside it (its limiter looks 1.5 ms ahead either way), so the delay is the same
             // whether a stage is on or off and switching one never moves the sound.
-            if ((in->u32BufferFlags & BUFFER_VALID) && !m_safeMode && !m_endpointOff && !m_passthrough) {
+            if ((in->u32BufferFlags & BUFFER_VALID) && !m_safeMode && !m_endpointOff && !m_passthrough && !m_reconfiguring) {
                 // in-place APO: input and output share this buffer, float32 interleaved
                 float* b = (float*)(UINT_PTR)in->pBuffer;
-                size_t n = (size_t)frames * (m_channels ? m_channels : 1);
-                bool guard = m_scratch && n <= m_scratchFloats;
-                if (guard) memcpy(m_scratch, b, n * sizeof(float));
-                mma_process(b, frames, m_channels, m_mono, m_wl, m_wr, m_set.gain, &m_params, m_voice, &m_chain);
+                if (guard) memcpy(buf, b, n * sizeof(float));
+                mma_process(b, frames, ch, m_mono, m_wl, m_wr, m_set.gain, &m_params, m_voice, &m_chain);
                 if (guard) {
                     // safe fallback: if the result is silent or not a number while the input was not, give the input back unchanged
                     float pin = 0, pout = 0; bool bad = false;
                     for (size_t k = 0; k < n; k++) {
-                        float x = m_scratch[k] < 0 ? -m_scratch[k] : m_scratch[k]; if (x > pin) pin = x;
+                        float x = buf[k] < 0 ? -buf[k] : buf[k]; if (x > pin) pin = x;
                         float y = b[k] < 0 ? -b[k] : b[k]; if (y > pout) pout = y;
                         if (b[k] != b[k] || y > 1000.0f) bad = true;
                     }
-                    if (bad || (pin > 0.001f && pout < 0.0000001f)) { memcpy(b, m_scratch, n * sizeof(float)); m_fallbacks++; }
+                    if (bad || (pin > 0.001f && pout < 0.0000001f)) { memcpy(b, buf, n * sizeof(float)); m_fallbacks++; }
                     ++m_blocks; m_peakIn = pin; m_peakOut = pout; // no registry or file writes here: reported in UnlockForProcess
                 }
                 // 1.6.0: through the VST host and back. A few ms at most; late or bad answers keep the dry sound (see mm_vst_link.h)
@@ -1018,13 +1325,13 @@ public:
                         if (!v.sh || v.vc.failed || !v.sh->hostReady) { mmguard_release(&v.busy); continue; }
                         unsigned missesBefore = v.vc.misses;
                         ResetEvent(v.done);
-                        int q = mmvl_submit(v.sh, &v.vc, b, frames, m_channels);
+                        int q = mmvl_submit(v.sh, &v.vc, b, frames, ch);
                         int got = 0;
                         if (q > 0) {
                             SetEvent(v.req);
                             turned++;
                             VstPollDone(v.done, mmchain_deadline(t0, budget, turned, live));
-                            got = mmvl_collect(v.sh, &v.vc, q, b, frames, m_channels);
+                            got = mmvl_collect(v.sh, &v.vc, q, b, frames, ch);
                         }
                         switch (mmchain_verdict(q, got, missesBefore)) {
                         case MMCHAIN_RESYNC:
@@ -1045,18 +1352,23 @@ public:
             }
             else if (!m_passthrough && !m_endpointOff && (in->u32BufferFlags & BUFFER_VALID)) {
                 // nothing to process (safe mode or all stages off): still count blocks and the loudness, with no I/O
-                float* b = (float*)(UINT_PTR)in->pBuffer; float pin = 0; size_t n = (size_t)frames * (m_channels ? m_channels : 1);
+                float* b = (float*)(UINT_PTR)in->pBuffer; float pin = 0;
                 if (++m_blocks % 50 == 1) { for (size_t k = 0; k < n; k++) { float x = b[k] < 0 ? -b[k] : b[k]; if (x > pin) pin = x; } m_peakIn = m_peakOut = pin; }
             }
             if (m_demo && !m_safeMode && !m_passthrough && !m_endpointOff && (in->u32BufferFlags & BUFFER_VALID)) {
                 // Demo switch (registry value Demo): an effect nobody can miss, to learn whether the app hears the filter at all
-                float* b = (float*)(UINT_PTR)in->pBuffer; size_t n = (size_t)frames * (m_channels ? m_channels : 1); float g = m_demo == 2 ? 0.0f : 0.1f;
+                float* b = (float*)(UINT_PTR)in->pBuffer; float g = m_demo == 2 ? 0.0f : 0.1f;
                 for (size_t k = 0; k < n; k++) b[k] *= g;
             }
-            // normally the same buffer (in place); if Windows gave two, copy so a pass-through is never silence
-            if (ppOut[i]->pBuffer != in->pBuffer && (in->u32BufferFlags & BUFFER_VALID) && !m_passthrough) {
+            // normally the same buffer (in place); if Windows gave two, copy so a pass-through is never silence.
+            // 1.7.3.43: the copy is NOT gated on !m_passthrough. LockForProcess sets m_passthrough at the top of every
+            // re-lock and leaves it true until the format check, and the flags and frame count below are published
+            // unconditionally, so skipping the copy there told the engine 480 valid frames and handed it a buffer
+            // nobody had written (the reviewer measured the 1234.5 filler still in it). In pass-through the input IS
+            // the sound to pass through, so copying it is the right thing.
+            if (ppOut[i]->pBuffer != in->pBuffer && (in->u32BufferFlags & BUFFER_VALID)) {
                 // a copy only makes sense when the sizes match: same channels and frames, float32
-                memcpy((void*)(UINT_PTR)ppOut[i]->pBuffer, (void*)(UINT_PTR)in->pBuffer, (size_t)frames * (m_channels ? m_channels : 1) * sizeof(float));
+                memcpy((void*)(UINT_PTR)ppOut[i]->pBuffer, (void*)(UINT_PTR)in->pBuffer, n * sizeof(float));
             }
             ppOut[i]->u32ValidFrameCount = frames;
             ppOut[i]->u32BufferFlags = in->u32BufferFlags;
@@ -1076,8 +1388,14 @@ private:
     Face m_face[kMaxFaces]; UINT32 m_faceCount = 0;
     Snap m_last, m_stage; volatile LONG m_stageSeq = 0; LONG m_seenSeq = 0; HANDLE m_thread = 0, m_stopEv = 0, m_workerDone = 0; bool m_workerStuck = false, m_stuckNoted = false; double m_rate = 48000; DWORD m_demo = 0;
     wchar_t m_myGuid[80]; bool m_endpointOff = false, m_profileUsed = false;
-    InnerUnknown m_inner; IUnknown* m_outer; long m_ref; UINT32 m_channels; unsigned m_maxFrames = 0; bool m_locked; bool m_safeMode; bool m_passthrough; bool m_mono = false; bool m_chainOn = false; float* m_scratch; size_t m_scratchFloats; unsigned m_blocks = 0; bool m_loggedBlock = false; UINT32 m_firstFlags = 0, m_firstFrames = 0; bool m_firstSame = false; float m_peakIn = 0, m_peakOut = 0; DWORD m_fallbacks = 0; MMChain m_chain; MMSettings m_set; float m_wl = 0.5f, m_wr = 0.5f;
-    MMVoice m_voice[8]; MMVoiceParams m_params;
+    InnerUnknown m_inner; IUnknown* m_outer; long m_ref; UINT32 m_channels; unsigned m_maxFrames = 0; bool m_locked; bool m_safeMode; bool m_passthrough; bool m_mono = false; bool m_chainOn = false; /* 1.7.3.43: the safety buffer, published as one pair through m_scratchSeq (odd while it is being rebuilt). Buffers that
+       are replaced are kept here and freed only in the destructor, because a block may still be holding one. */
+    static const int RetiredMax = 8;
+    unsigned m_lockSeq;       /* 1.7.3.43: how many times the stream has been set up; ages a retired buffer */
+    volatile LONG m_dspPending;   /* 1.7.3.43: a new stream format is waiting for the sound thread to rebuild the DSP */
+    double m_dspRate; UINT32 m_dspChannels;
+    float* m_scratch; float* m_retired[RetiredMax]; size_t m_retiredCap[RetiredMax]; unsigned m_retiredAt[RetiredMax]; int m_retiredN; size_t m_scratchFloats; UINT32 m_scratchChannels; volatile LONG m_reconfiguring; volatile LONG m_scratchSeq; unsigned m_blocks = 0; bool m_loggedBlock = false; UINT32 m_firstFlags = 0, m_firstFrames = 0; bool m_firstSame = false; float m_peakIn = 0, m_peakOut = 0; DWORD m_fallbacks = 0; MMChain m_chain; MMSettings m_set; float m_wl = 0.5f, m_wr = 0.5f;
+    MMVoice m_voice[8]; MMVoiceParams m_params; bool m_voiceReady;
 };
 
 // One class factory for the whole process. Windows asks for it by class id and then asks it to make the filter. It is

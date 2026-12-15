@@ -11,6 +11,7 @@
 #include <math.h>
 #include "mm_vst_link.h"
 #include "mm_vst2.h"
+#include "mm_version.h"   /* 1.7.3.43: the build string, the same one the filter reports */
 
 #define DATA_DIR  L"C:\\ProgramData\\MicTune"
 #define PLUG_DIR  L"C:\\ProgramData\\MicTune\\plugins"
@@ -99,6 +100,9 @@ static const wchar_t* CrashFile(wchar_t* buf, DWORD cap) {
     if (g_slot == 1) { wcscpy(buf, DATA_DIR L"\\vst-crash.txt"); return buf; }
     _snwprintf(buf, cap, DATA_DIR L"\\vst-crash-%d.txt", g_slot); return buf;
 }
+/* 1.7.3.43: is cleanExit inside the block this host mapped? Only then may it be written. */
+static int g_cleanExitWritable = 0;
+
 static void ToUtf8(const wchar_t* w, char* o, int cap) { if (!WideCharToMultiByte(CP_UTF8, 0, w, -1, o, cap, 0, 0)) o[0] = 0; }
 
 /* ---------- crash guard: a plugin that brought the host down twice is not loaded again until MicTune clears it (import, or the Try again button).
@@ -334,10 +338,27 @@ int wmain(int argc, wchar_t** argv) {
     (void)PlayPlugin;
     if (argc >= 6) { int sl = _wtoi(argv[5]); if (sl >= 1 && sl <= 4) g_slot = sl; }   /* 1.7.3.35: which chain slot this is */
     HANDLE map = (HANDLE)(UINT_PTR)_wcstoui64(argv[2], 0, 10), reqEv = (HANDLE)(UINT_PTR)_wcstoui64(argv[3], 0, 10), doneEv = (HANDLE)(UINT_PTR)_wcstoui64(argv[4], 0, 10);
-    MMVLShared* s = (MMVLShared*)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(MMVLShared));
-    if (!s || !mmvl_valid(s)) { Log("link: shared memory missing or wrong version, exiting"); return 3; }
+    /* 1.7.3.43: the whole section is mapped, not sizeof(MMVLShared), so a filter from an older build (a smaller block)
+       still maps and can be named in the log instead of a bare exit 3. What this host may write beyond the old block is
+       decided below by how much of the section the view really covers. */
+    MMVLShared* s = (MMVLShared*)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+    if (!s) { Log("link: the shared memory section could not be mapped, so this host cannot run (error)"); return 3; }
+    if (!mmvl_valid_any(s)) {
+        char m[200];
+        _snprintf(m, sizeof m, "link: version mismatch: this host speaks %u, the filter's block says %u (magic %08x), so this host cannot run",
+                  (unsigned)MMVL_VERSION, s ? (unsigned)s->version : 0u, s ? (unsigned)s->magic : 0u);
+        Log(m);
+        return 4;
+    }
+    /* 1.7.3.43: may this host write cleanExit? Only when the block really is this build's layout. The first version with
+       the field is 4, and the version is a number the filter writes, not a guess from the mapped size: VirtualQuery's
+       RegionSize is page-rounded, so an older, smaller block would have looked big enough and the write would have gone
+       past the end of the section. */
+    g_cleanExitWritable = s->version == MMVL_VERSION;
+    /* 0 straight away: from here on a 0 in cleanExit means "the filter asked me to start", not "an old filter". */
+    if (g_cleanExitWritable) s->cleanExit = 0;
     SetUnhandledExceptionFilter(CrashFilter);
-    Log("host 1.7.2.0 started");
+    Log("host " MM_BUILD_VERSION " started");   /* 1.7.3.43: the real build, from apo/mm_version.h, so diagnose can compare it with the filter's */
     wchar_t lastFile[260]; DWORD lastReload = 0, lastParam = 0, lastChunk = 0, lastRefresh = 0;
     RegStrSlot(L"VstPlugin", lastFile, 260); lastReload = RegDwSlot(L"VstReloadSeq");
     lastParam = RegDwSlot(L"VstParamSeq"); lastChunk = RegDwSlot(L"VstChunkSeq"); lastRefresh = RegDwSlot(L"VstRefreshSeq");
@@ -391,5 +412,8 @@ int wmain(int argc, wchar_t** argv) {
     s->hostReady = 0;
     FreePlugin();
     if (g_file[0]) MarkCleanEnd(g_file);   /* a clean exit: not a crash */
+    /* 1.7.3.43: the filter reads this to tell "the host ended itself" from "a plugin called exit(0)". Set last, after
+       everything else is closed, so a fault in the teardown still looks like a fault. */
+    if (g_cleanExitWritable) s->cleanExit = 1;
     return 0;
 }

@@ -241,7 +241,7 @@ Check(cfg.Contains(ApoSetup.ConfigVersionTag), "config has version tag");
     Check(!form.Contains("Task.Run("), "the window never runs audio work on the thread pool");
     var proj = File.ReadAllText(Path.Combine(src, "MicTune.csproj"));
     Check(proj.Contains("<PublishTrimmed>false</PublishTrimmed>") && proj.Contains("<BuiltInComInteropSupport>true</BuiltInComInteropSupport>") && !proj.Contains("<PublishAot>true"), "publish keeps COM interop (no trimming, no AOT)");
-    Check(proj.Contains("<Version>1.7.3.42</Version>") && proj.Contains("<FileVersion>1.7.3.42</FileVersion>"), "version 1.7.3.42");
+    Check(proj.Contains("<Version>1.7.3.43</Version>") && proj.Contains("<FileVersion>1.7.3.43</FileVersion>"), "version 1.7.3.43");
     Check(proj.Contains("<SelfContained>true</SelfContained>") && proj.Contains("<PublishTrimmed>false</PublishTrimmed>") && proj.Contains("<PublishAot>false</PublishAot>"), "1.6.2: self-contained, never trimmed or AOT");
     { var nsi = File.ReadAllText(Path.Combine(src, "..", "installer", "MicTune.nsi")); Check(!nsi.Contains("CheckDotnet") && !nsi.Contains("DOTNET_URL"), "Setup does not ask for .NET"); Check(!nsi.Contains("SecStartup") && !nsi.Contains("WriteRegStr HKCU \"${RUNKEY}\"") && nsi.Contains("RemoveStartupEntries") && nsi.Contains("EnumRegKey $R1 HKU"), "1.7.1.0: Setup has no startup page and never writes a Run entry; the uninstaller removes it"); 
       int rse = nsi.IndexOf("!macro RSE un"); string rseBody = nsi.Substring(rse, nsi.IndexOf("!macroend", rse) - rse);
@@ -576,7 +576,7 @@ string FindUp(string name) { var d = new DirectoryInfo(AppContext.BaseDirectory)
         Check(readme.Contains("INSTALLING OVER MONO MIC OR MICTUNE") && readme.Contains("Since 1.7.3.15 the program lives in C:\\Program Files\\SoundSetup") && readme.Contains("reads the old folder from the uninstall entry") && readme.Contains("You keep one app") && readme.Contains("keeps that folder and does not move it"), "1.7.3.10: the Read me explains the rename and what Setup does to the old MicTune install, including the move to the new folder");
         Check(readme.Contains("C:\\ProgramData\\SoundSetup") && readme.Contains("C:\\ProgramData\\MicTune"), "1.7.3.30: the Read me names both log folders: the app's health log in ProgramData\\SoundSetup and the filter's own log in ProgramData\\MicTune");
         string keys = File.ReadAllText(Path.Combine(FindUp("src"), "..", "docs", "SHORTCUT-KEYS.txt"));
-        Check(keys.Contains("SoundSetup 1.7.3.42 - shortcut keys") && keys.Contains("Alt+0        Keyboard shortcuts") && keys.Contains("Win+F3       Louder") && keys.Contains("Ctrl+Win+F3  Louder") && keys.Contains("Ctrl+Alt+F10 Mute or unmute the microphone chosen in SoundSetup") && keys.Contains("a function key (F1 to F24) on its own"), "1.7.3.10: the shortcut keys list is current: the volume keys, the mute key, the Keyboard shortcuts window and the recording rule");
+        Check(keys.Contains("SoundSetup 1.7.3.43 - shortcut keys") && keys.Contains("Alt+0        Keyboard shortcuts") && keys.Contains("Win+F3       Louder") && keys.Contains("Ctrl+Win+F3  Louder") && keys.Contains("Ctrl+Alt+F10 Mute or unmute the microphone chosen in SoundSetup") && keys.Contains("a function key (F1 to F24) on its own"), "1.7.3.10: the shortcut keys list is current: the volume keys, the mute key, the Keyboard shortcuts window and the recording rule");
         string diag = File.ReadAllText(Path.Combine(FindUp("src"), "..", "publish", "diagnose.ps1"));
         /* 1.7.3.31: the app moved its own health log to ProgramData\SoundSetup in 1.7.3.30, so diagnose has to read two
            folders now: the filter's and the VST host's logs are still in MicTune, and the app's health log is in
@@ -1092,7 +1092,7 @@ Check(OwnApo.HasEqualizerApo(new[] { "x", "{eacd2258-fcac-4ff4-b36d-419e924a6d79
         Check(brs20.Contains("-DOUTFILE=\"$OUT/SoundSetup-$V-Setup.exe\"") && brs20.Contains("sha256sum \"SoundSetup-$V-Setup.exe\" > \"SoundSetup-$V-Setup.exe.sha256\"") && !brs20.Contains("MicTune-$V-Setup"), "1.7.3.20: the build writes SoundSetup-<version>-Setup.exe and its checksum, and nothing under the old name");
         Check(nsi2.Contains("!define OUTFILE \"SoundSetup-${VERSION}-Setup.exe\""), "1.7.3.20: the installer's own default output name is the SoundSetup one");
         string readme20 = File.ReadAllText(Path.Combine(FindUp("installer"), "..", "publish", "README.txt"));
-        Check(readme20.Contains("Run SoundSetup-1.7.3.42-Setup.exe.") && !readme20.Contains("MicTune-1.7.3.42-Setup.exe"), "1.7.3.20: the Read me tells him to run the SoundSetup Setup");
+        Check(readme20.Contains("Run SoundSetup-1.7.3.43-Setup.exe.") && !readme20.Contains("MicTune-1.7.3.43-Setup.exe"), "1.7.3.20: the Read me tells him to run the SoundSetup Setup");
     }
 
     // 1.7.3.21: the mute hotkey mutes the microphone chosen in the app, not the Windows default recording device.
@@ -1132,7 +1132,7 @@ Check(OwnApo.HasEqualizerApo(new[] { "x", "{eacd2258-fcac-4ff4-b36d-419e924a6d79
         string cpp22 = File.ReadAllText(Path.Combine(FindUp("apo"), "MicTuneAPO.cpp"));
         Check(cpp22.Contains("m.hum.on = ReadDwordFrom(key, L\"HumOn\", 0) == 1;") && cpp22.Contains("DWORD b = ReadDwordFrom(key, L\"HumBase\", 60); m.hum.base_hz = b == 50 ? 50 : 60;"), "1.7.3.22: the filter reads the hum setting, and anything but 50 means 60");
         Check(cpp22.Contains("s->chainOn = m.eq.on || m.dyn.comp_on || m.sib.on || m.hum.on;"), "1.7.3.22: the chain runs when only the hum notch is on");
-        Check(cpp22.Contains("#define MT_FILTER_VERSION L\"1.7.3.42\"") && cpp22.Contains("LiveSetStr(L\"FilterVersion\", MT_FILTER_VERSION);"), "1.7.3.22: the filter writes its own build number when it starts");
+        Check(cpp22.Contains("#define MT_FILTER_VERSION MM_BUILD_VERSION_W") && cpp22.Contains("LiveSetStr(L\"FilterVersion\", MT_FILTER_VERSION);"), "1.7.3.22: the filter writes its own build number when it starts");
         string chain22 = File.ReadAllText(Path.Combine(FindUp("plugin"), "mm_chain.h"));
         Check(chain22.Contains("#include \"mm_humcancel.h\"") && chain22.IndexOf("mm_chain_hum_sample(c, x, nc);") < chain22.IndexOf("mm_eq_sample(&c->eq, x, nc);"), "1.7.3.22: the hum stage runs before the equalizer, as he asked (1.7.3.25: the stage is the canceler)");
         string hum22 = File.ReadAllText(Path.Combine(FindUp("plugin"), "mm_hum.h"));
@@ -1312,7 +1312,7 @@ if (Environment.GetEnvironmentVariable("MICTUNE_DUMP") is string dumpDir && dump
         Check(ap39.Contains("mmguard_acquire(&v.ready, &v.busy)") && ap39.Contains("mmguard_close(&v.ready, &v.busy") && gd39.Contains("mmguard_add(busy, 1)"),
             "1.7.3.39: the sound thread counts itself into a slot before it reads the slot, and the worker clears the slot before it waits, so the shared memory cannot be unmapped under it");
         Check(!ap39.Contains("WaitForSingleObject(v.done, MMVL_WAIT_MS)") && ap39.Contains("VstPollDone"), "1.7.3.39: the answer is still polled, never waited on with a timer");
-        Check(ap39.Contains("WaitForSingleObject(m_workerDone, StopWaitMs)") && ap39.Contains("if (m_workerDone) SetEvent(m_workerDone)") && ap39.Contains("m_workerStuck = true"),
+        Check(ap39.Contains("WaitForSingleObject(m_workerDone, waitMs)") && ap39.Contains("if (m_workerDone) SetEvent(m_workerDone)") && ap39.Contains("m_workerStuck = true") && ap39.Contains("StopWaitMs = 20000"),
             "1.7.3.39: teardown waits for the worker to say it is finished, not for a guessed three seconds; 1.7.3.41 checks that wait against a bound the worker can meet and keeps the object instead of freeing it under a worker that did not come back");
         Check(ap39.Contains("int d = m_vst[i].delay; if (d > 0) frames += d;"), "1.7.3.39: the reported latency comes from the worker's cached delay, never from the shared memory");
         Check(lk39.Contains("if (s->reqSeq != s->doneSeq) { c->inFlight++; return -1; }"), "1.7.3.39: a block is never written over one the host is still processing");
@@ -1398,7 +1398,13 @@ if (Environment.GetEnvironmentVariable("MICTUNE_DUMP") is string dumpDir && dump
     { string srcDir = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "src"), root = Path.GetFullPath(Path.Combine(srcDir, ".."));
       string vf3 = File.ReadAllText(Path.Combine(srcDir, "VstForm.cs")), lk = File.ReadAllText(Path.Combine(root, "apo", "mm_vst_link.h")), ap = File.ReadAllText(Path.Combine(root, "apo", "MicTuneAPO.cpp")), dg = File.ReadAllText(Path.Combine(root, "publish", "diagnose.ps1"));
       Check(vf3.Contains("Deactivate += ") && vf3.Contains("FormClosing += ") && vf3.Contains("Vst.HostRunning()"), "1.7.0.3: typed number is committed on deactivate and close; status knows if the host runs");
-      Check(lk.Contains("MMVL_MAX_MISSES  32u") && lk.Contains("MMVL_WAIT_MS     1") && ap.Contains("mmchain_budget(QpcFreq(), MMVL_WAIT_MS)") && ap.Contains("VstPollDone(v.done, mmchain_deadline(t0, budget, turned, live))") && ap.Contains("WaitForSingleObject(done, 0)") && !ap.Contains("WaitForSingleObject(v.done, MMVL_WAIT_MS)") && ap.Contains("v.retryAt") && ap.Contains("v.tries >= 6 ? 30000 : 3000") && !ap.Contains("m_vstTries < 6 && ("), "1.7.2.0 / 1.7.3.36: 1 ms of budget for the block, polled (never a timeout that waits for a timer tick), gives up after 32 late blocks, retries 6 times 3 s apart and then every 30 s (no permanent give-up)");
+      Check(lk.Contains("MMVL_MAX_MISSES  32u") && lk.Contains("MMVL_WAIT_MS     1") && ap.Contains("mmchain_budget(QpcFreq(), MMVL_WAIT_MS)") && ap.Contains("VstPollDone(v.done, mmchain_deadline(t0, budget, turned, live))") && ap.Contains("WaitForSingleObject(done, 0)") && !ap.Contains("WaitForSingleObject(v.done, MMVL_WAIT_MS)"), "1.7.2.0 / 1.7.3.36: 1 ms of budget for the block, polled (never a timeout that waits for a timer tick), and 32 late blocks before a slot is treated as failed");
+      /* 1.7.3.43: the retry ladder moved out of the filter into apo/mm_vst_slot.h when the give-up was added, and the
+         "no permanent give-up" this check used to assert is deliberately gone: three host exits in a row now stop the
+         slot. The numbers are still the 1.7.3.36 ones, and vst_slot_test drives them. */
+      string slot = File.ReadAllText(Path.Combine(root, "apo", "mm_vst_slot.h"));
+      Check(slot.Contains("MMSLOT_BACKOFF_MS 3000u") && slot.Contains("MMSLOT_BACKOFF_AFTER 6u") && slot.Contains("MMSLOT_BACKOFF_MAX_MS 30000u") && slot.Contains("if (c->gaveUp) return 0;"),
+          "1.7.3.43: the retry ladder is 3 s, and 30 s from the sixth stop in a row, as 1.7.3.36 set it, with a give-up that no time value reopens");
       Check(dg.Contains("CRASH lines of vst-host.log"), "1.7.0.3: diagnose has a separate CRASH block"); }
     // 1.7.0.5: Voice preset preset
     {
@@ -1859,7 +1865,7 @@ if (Environment.GetEnvironmentVariable("MICTUNE_DUMP") is string dumpDir && dump
         string apo30 = File.ReadAllText(Path.Combine(FindUp("apo"), "MicTuneAPO.cpp"));
         string own30 = File.ReadAllText(Path.Combine(FindUp("src"), "OwnApo.cs"));
         string form30 = File.ReadAllText(Path.Combine(FindUp("src"), "MainForm.cs"));
-        Check(glue30.Contains("float wl, float wr, float gain,") && apo30.Contains("mma_process(b, frames, m_channels, m_mono, m_wl, m_wr, m_set.gain,")
+        Check(glue30.Contains("float wl, float wr, float gain,") && apo30.Contains("mma_process(b, frames, ch, m_mono, m_wl, m_wr, m_set.gain,")
               && apo30.Contains("L\"GainPercent\"") && own30.Contains("k.SetValue(\"GainPercent\", gainPercent"),
             "1.7.3.30: the volume the app writes is read by the filter and applied in its sample loop");
 
@@ -2061,6 +2067,117 @@ if (Environment.GetEnvironmentVariable("MICTUNE_DUMP") is string dumpDir && dump
         "1.7.3.42: the restart watcher re-pushes the settings and the hum, which is what puts them back on the microphone");
     Check(mfRepush.Contains("if (SavedMicMissing()) return;") && mfRepush.Contains("HealthNote(\"the filter started again"),
         "1.7.3.42: the watcher writes nothing for a microphone that is not connected yet, and says in the health log what it did");
+}
+
+// 1.7.3.43: the words the window shows have to match what the filter does. The review found the text promising another
+// try for every failure, which is not what a slot that gave up for good does. These are behaviour checks on the real
+// StateText, not source text.
+{
+    string t5 = Vst.StateText(null, true, true, true, 5);
+    Check(t5.Contains("crashed three times"), "1.7.3.43: the give-up text says the host crashed, not that it closed, since a clean end is not counted");
+    Check(t5.Contains("stopped for good") && t5.Contains("Untick this slot"),
+        "1.7.3.43: a slot that gave up for good says so, and names the slot's tick box as the way back");
+    Check(!t5.Contains("tries it again by itself"),
+        "1.7.3.43: a slot that gave up for good does not promise another try by itself");
+    string t3 = Vst.StateText(null, true, true, true, 3);
+    Check(t3.Contains("tries it again by itself") && !t3.Contains("stopped for good"),
+        "1.7.3.43: a slot that is only between tries still says a new try follows");
+    string t4 = Vst.StateText(null, true, true, true, 4);
+    Check(t4.Contains("could not start") && !t4.Contains("stopped for good"),
+        "1.7.3.43: a slot that could not start is not described as a give-up");
+    Check(Vst.StateText(null, true, false, true, 5).Contains("MicTuneVstHost.exe is missing"),
+        "1.7.3.43: a missing host program is still the first thing said, whatever the slot state");
+}
+
+// 1.7.3.43: the diagnose follows the same states, reads every slot's bitness, and says when it cannot read a header
+// instead of printing an empty machine value. Source text: a PowerShell script cannot be run from these tests.
+{
+    string diag = File.ReadAllText(Path.Combine(FindUp("publish"), "diagnose.ps1"));
+    Check(diag.Contains("for ($sn = 1; $sn -le 4; $sn++)") && diag.Contains("'Slot ' + $sn + ' plugin bitness"),
+        "1.7.3.43: the diagnose reads the plugin bitness of all four slots, not slot 1 alone");
+    Check(!diag.Contains("machine 0x' + $machine") && diag.Contains("could not be read, so the filter assumes 64-bit"),
+        "1.7.3.43: the diagnose says in words that a header could not be read, and never prints an empty machine value");
+    Check(diag.Contains("5 a slot stopped for good") && diag.Contains("3 a slot stopped and a new try follows"),
+        "1.7.3.43: the diagnose explains state 5 and no longer describes 3 as a give-up that always tries again");
+    Check(diag.Contains("only by the filter for the active microphone and only while VST is on") && diag.Contains("0 with VST on means"),
+        "1.7.3.43: the diagnose says what the heartbeat now is: the active microphone's, only while VST is on, counting from 1");
+}
+
+// 1.7.3.43: the filter's own copy of the retry rule is gone, so the rule the C test drives is the one that runs. This is
+// a wiring guard, not evidence: the evidence is tests-linux/vst_slot_test.c, which drives apo/mm_vst_slot.h as a branch.
+{
+    string apo43 = File.ReadAllText(Path.Combine(FindUp("apo"), "MicTuneAPO.cpp"));
+    Check(apo43.Contains("#include \"mm_vst_slot.h\"") && apo43.Contains("mmslot_on_stop(") && apo43.Contains("mmslot_may_open(") &&
+          apo43.Contains("mmslot_clear(") && apo43.Contains("mmslot_healthy("),
+        "1.7.3.43 (wiring guard): every slot retry and give-up decision comes from apo/mm_vst_slot.h, which vst_slot_test drives");
+    Check(!apo43.Contains("v.retryAt = 0xFFFFFFFF") && !apo43.Contains("(LONG)(GetTickCount() - v.retryAt)"),
+        "1.7.3.43 (wiring guard): the filter keeps no give-up marker and no retry comparison of its own");
+    Check(apo43.Contains("if (!StopWorker(RelockStopMs, false)) {") && apo43.Contains("return APOERR_APO_LOCKED;"),
+        "1.7.3.43: a re-lock whose old worker will not stop is refused, instead of reporting a stream that has no worker");
+    Check(apo43.IndexOf("if (m_workerStuck) {") >= 0 && apo43.IndexOf("if (m_workerStuck) {") < apo43.IndexOf("if (m_thread) return;"),
+        "1.7.3.43: the stuck flag is checked before the thread handle, so a worker that did not stop is reported and no second one starts");
+    Check(apo43.Contains("InterlockedIncrement(&m_scratchSeq)") && apo43.Contains("mmstream_take((volatile long*)&m_scratchSeq") &&
+          apo43.Contains("if (!sv.ok) {") && apo43.Contains("m_retired[m_retiredN++] = old") && !apo43.Contains("m_scratchOld"),
+        "1.7.3.43 (source check, not evidence): the block takes the published state through apo/mm_scratch_pub.h, passes the sound through when it could not, and replaced buffers are retired, not freed under the sound thread");
+    Check(apo43.Contains("if (m_vstOn && !m_endpointOff) LiveSet(L\"LiveVstWorkerTicks\"") && apo43.Contains("DWORD ticks = 1;") &&
+          apo43.Contains("LiveSet(L\"LiveVstWorkerTicks\", 0);"),
+        "1.7.3.43: only the active microphone's filter writes the heartbeat, only while VST is on, it counts from 1, and Initialize puts it back to 0");
+    /* These are source-text checks and I am not counting them as evidence: what a Windows-only branch does cannot be run
+       from here. The rules they wire are measured in tests-linux/vst_slot_test.c. */
+    Check(apo43.Contains("GetExitCodeProcess(v.proc, &code)") && apo43.Contains("int ce = v.sh ? v.sh->cleanExit : -1;") &&
+          apo43.Contains("bool hostEndedItself = ce == 1 || ce == -1;") && apo43.Contains("MMSTOP_REFUSED") &&
+          apo43.Contains("(code == 0 && hostEndedItself) ? MMSTOP_IDLE : MMSTOP_EXIT") && apo43.Contains("v.sh->cleanExit = -1;"),
+        "1.7.3.43 (wiring guard): exit code 0 with the host's own cleanExit flag is an idle end, and 0 without it is a plugin calling exit(0); vst_slot_test measures what MMSTOP_IDLE does");
+    { string hostc = File.ReadAllText(Path.Combine(FindUp("apo"), "MicTuneVstHost.c"));
+      string linkh = File.ReadAllText(Path.Combine(FindUp("apo"), "mm_vst_link.h"));
+      Check(linkh.Contains("volatile int cleanExit;") && hostc.Contains("s->cleanExit = 1;"),
+          "1.7.3.43 (wiring guard): the host sets the clean-exit flag as its last act, and the block has a field for it"); }
+    Check(apo43.Contains("MMStreamView sv = mmstream_take(") && apo43.Contains("float* buf = sv.buf;") && apo43.Contains("UINT32 ch = sv.channels;") &&
+          apo43.Contains("if (guard) memcpy(buf, b, n * sizeof(float));") && apo43.Contains("memcpy(b, buf, n * sizeof(float))"),
+        "1.7.3.43 (source check, not evidence): a block uses only the pointer, size and channel count it took once, through apo/mm_scratch_pub.h");
+    Check(apo43.Contains("if (m_stopEv) ResetEvent(m_stopEv);"),
+        "1.7.3.43 (source check, not evidence): a refused re-lock withdraws the stop request, so the worker it refused to wait for keeps running");
+    Check(apo43.Contains("StopWorker(RelockStopMs, false)") && apo43.Contains("RelockStopMs = 2000") && apo43.Contains("bool StopWorker(DWORD waitMs = StopWaitMs, bool markStuck = true)"),
+        "1.7.3.43: a re-lock waits 2 s and refuses, and does not mark the object stuck, while destruction keeps its 20 s");
+    Check(apo43.Contains("if (!v.counts.gaveUp) v.state = 0;"),
+        "1.7.3.43: the still-closing step does not publish 0 over a slot that has given up");
+    string vstcs = File.ReadAllText(Path.Combine(FindUp("src"), "Vst.cs"));
+    Check(vstcs.Contains("static string SlotCrashPath(int slot) => slot == 0 ? CrashPath") && vstcs.Contains("string c = SlotCrashPath(slot);"),
+        "1.7.3.43: Try again and Import clear slot 1's real crash marker (vst-crash.txt), not a file the host never writes");
+    Check(apo43.Contains("mmhost_exe(is32 ? 1 : 0)") && apo43.Contains("mmhost_is32(machine)"),
+        "1.7.3.43 (wiring guard): the filter picks the host with the rule host_pick_test checks");
+}
+
+// 1.7.3.43: the version has to be 1.7.3.43 in every place the build and the updater read it, or the asset names and the
+// tag disagree and an update cannot be downloaded. Source text, but the five files are what the build reads.
+{
+    string root = FindUp("apo");
+    string br = File.ReadAllText(Path.Combine(root, "..", "build-release.sh"));
+    string nsi = File.ReadAllText(Path.Combine(root, "..", "installer", "MicTune.nsi"));
+    string csproj = File.ReadAllText(Path.Combine(root, "..", "src", "MicTune.csproj"));
+    string cpp = File.ReadAllText(Path.Combine(root, "MicTuneAPO.cpp"));
+    string notes = Path.Combine(root, "..", "releases", "RELEASE-NOTES-1.7.3.43.md");
+    Check(br.Contains("V=1.7.3.43") && nsi.Contains("!define VERSION \"1.7.3.43\"") && csproj.Contains("<Version>1.7.3.43</Version>") &&
+          csproj.Contains("<AssemblyVersion>1.7.3.43</AssemblyVersion>") && csproj.Contains("<FileVersion>1.7.3.43</FileVersion>") &&
+          cpp.Contains("#define MT_FILTER_VERSION MM_BUILD_VERSION_W") && File.Exists(notes) &&
+          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("\"1.7.3.43\"") &&
+          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("L\"1.7.3.43\"") &&
+          File.ReadAllText(Path.Combine(root, "MicTuneVstHost.c")).Contains("MM_BUILD_VERSION") &&
+          File.ReadAllText(Path.Combine(root, "..", "publish", "NOTICE.txt")).StartsWith("SoundSetup 1.7.3.43 - NOTICE") &&
+          File.ReadAllText(Path.Combine(root, "..", "publish", "README.txt")).StartsWith("SoundSetup 1.7.3.43, by") &&
+          File.ReadAllText(Path.Combine(root, "..", "docs", "SHORTCUT-KEYS.txt")).StartsWith("SoundSetup 1.7.3.43 - shortcut keys"),
+        "1.7.3.43: the build script, the installer, the project and the filter all say 1.7.3.43, the release notes exist, and so do the three files the packages ship (NOTICE, README, shortcut keys)");
+}
+
+// 1.7.3.43: the portable package has the 32-bit host too. It was copied into dist/SoundSetup but left out of the zip, so
+// a portable install had no 32-bit host at all.
+{
+    string br = File.ReadAllText(Path.Combine(FindUp("apo"), "..", "build-release.sh"));
+    Check(br.Contains("MicTuneVstHost.exe MicTuneVstHost32.exe MicTuneTestVst.dll"),
+        "1.7.3.43: the portable zip lists MicTuneVstHost32.exe next to the 64-bit host");
+    string readme = File.ReadAllText(Path.Combine(FindUp("publish"), "README.txt"));
+    Check(readme.Contains("MicTuneVstHost32.exe") && readme.Contains("keep both"),
+        "1.7.3.43: the README lists the 32-bit host in the portable files and says both are needed");
 }
 
 Console.WriteLine(fail == 0 ? "ALL PASSED" : fail + " FAILED");

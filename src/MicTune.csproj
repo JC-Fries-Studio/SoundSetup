@@ -9,9 +9,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>SoundSetup</AssemblyName>
     <RootNamespace>SoundSetup</RootNamespace>
-    <Version>1.7.3.42</Version>
-    <AssemblyVersion>1.7.3.42</AssemblyVersion>
-    <FileVersion>1.7.3.42</FileVersion>
+    <Version>1.7.3.43</Version>
+    <AssemblyVersion>1.7.3.43</AssemblyVersion>
+    <FileVersion>1.7.3.43</FileVersion>
     <AssemblyTitle>SoundSetup</AssemblyTitle>
     <Description>SoundSetup by JC Fries Studio</Description>
     <Authors>JC Fries Studio</Authors>

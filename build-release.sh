@@ -3,7 +3,7 @@
 # Needs: .NET 10 SDK, Zig with the Windows SDK headers (apo/build-apo.sh), gcc, nsis (makensis), zip.
 set -e
 cd "$(dirname "$0")"
-V=1.7.3.42
+V=1.7.3.43
 export PATH="$HOME/.dotnet:$PATH"
 OUT="$(pwd)/out"
 rm -rf "$OUT" dist && mkdir -p "$OUT" dist/SoundSetup
@@ -62,6 +62,42 @@ cat "$OUT/preset-test.txt"
 # The APO sample loop (apo/mm_apo_glue.h) is the same code MicTuneAPO.dll runs: test it on the host. Since 1.7.3.25
 # it also measures every stage through that loop (hum, equalizer, S-boost, compressor), so a stage that is set and
 # never called cannot ship again.
+# 1.7.3.43: which host can load a plugin (32-bit plugins need MicTuneVstHost32.exe), the rule the filter applies.
+if ! gcc -O2 -Wall -o tests-linux/host_pick_test tests-linux/host_pick_test.c; then echo "HOST PICK TEST DID NOT BUILD"; exit 1; fi
+if ! tests-linux/host_pick_test > "$OUT/host-pick-test.txt"; then tail -10 "$OUT/host-pick-test.txt"; echo "HOST PICK TEST FAILED"; exit 1; fi
+tail -2 "$OUT/host-pick-test.txt"
+# 1.7.3.43: the slot retry and give-up rule (apo/mm_vst_slot.h), driven as a branch: three host starts for a plugin that
+# faults every time, no give-up for late blocks, and a cleared count after Try again.
+if ! gcc -O2 -Wall -Wno-unused-function -o tests-linux/vst_slot_test tests-linux/vst_slot_test.c; then echo "VST SLOT TEST DID NOT BUILD"; exit 1; fi
+if ! tests-linux/vst_slot_test > "$OUT/vst-slot-test.txt"; then tail -20 "$OUT/vst-slot-test.txt"; echo "VST SLOT TEST FAILED"; exit 1; fi
+tail -2 "$OUT/vst-slot-test.txt"
+# 1.7.3.43: the per-block state (buffer, size, channels) taken once between two reads of the seqlock word, and the re-lock
+# refusal with its grace. Both are branches: the tests fail if the rule is reverted.
+# 1.7.3.43: the real filter has to compile on the host too, through tests-linux/apo_shell/inc. That is what lets the
+# tests below drive apo/MicTuneAPO.cpp itself rather than a model of it, and it is a compile check of the Windows-only
+# code on every build.
+if ! g++ -O2 -std=c++17 -fpermissive -w -I tests-linux/apo_shell/inc -c -o "$OUT/apo_shell_check.o" apo/MicTuneAPO.cpp; then echo "THE FILTER DOES NOT COMPILE ON THE HOST (apo_shell)"; exit 1; fi
+echo "apo_shell: apo/MicTuneAPO.cpp compiles on the host"
+# 1.7.3.43: compiling is not enough. The IID declarations this harness needs were removed from inc/audioenginebaseapo.h once
+# and the shell test stopped linking, so the build now builds and runs it too. run.sh is the same test as a null test against
+# a reference tree: set MM_APO_REF=/path/to/a/source/tree to run it. Its audio-buffer line is the invariant that must hold
+# (every scenario byte-identical); the report and log lines may differ where this version changes behaviour on purpose.
+if ! g++ -O2 -std=c++17 -I tests-linux/apo_shell/inc -o "$OUT/apo_shell_test" apo/MicTuneAPO.cpp tests-linux/apo_shell/apo_shell_test.cpp -lm -lpthread; then echo "THE SHELL TEST DOES NOT BUILD"; exit 1; fi
+if ! "$OUT/apo_shell_test" "$OUT/apo-shell" > "$OUT/apo-shell-test.txt"; then tail -20 "$OUT/apo-shell-test.txt"; echo "THE SHELL TEST FAILED"; exit 1; fi
+echo "apo_shell: the shell test builds and runs ($(wc -l < "$OUT/apo-shell-test.txt") report lines)"
+if [ -n "${MM_APO_REF:-}" ]; then
+  tests-linux/apo_shell/run.sh "$MM_APO_REF" > "$OUT/apo-shell-null.txt" 2>&1 || true
+  if ! grep -q 'max |old - new| = 0.0' "$OUT/apo-shell-null.txt"; then tail -20 "$OUT/apo-shell-null.txt"; echo "THE SHELL NULL TEST: OUTPUT BUFFERS DIFFER FROM $MM_APO_REF"; exit 1; fi
+  grep -E 'PASS (report|diagnostic|[0-9]+ samples)|^FAIL' "$OUT/apo-shell-null.txt" | sed 's/^/apo_shell null test vs reference: /'
+fi
+# MM_PROBE_TORN compiles the probe hook into apo/mm_scratch_pub.h, so the test can land the writer between the reader's
+# two reads: the real reader, the real interleaving.
+if ! gcc -O2 -Wall -DMM_PROBE_TORN -o tests-linux/scratch_triple_test tests-linux/scratch_triple_test.c; then echo "SCRATCH TRIPLE TEST DID NOT BUILD"; exit 1; fi
+if ! tests-linux/scratch_triple_test > "$OUT/scratch-triple-test.txt"; then tail -10 "$OUT/scratch-triple-test.txt"; echo "SCRATCH TRIPLE TEST FAILED"; exit 1; fi
+tail -2 "$OUT/scratch-triple-test.txt"
+if ! gcc -O2 -Wall -pthread -o tests-linux/relock_grace_test tests-linux/relock_grace_test.c; then echo "RE-LOCK GRACE TEST DID NOT BUILD"; exit 1; fi
+if ! tests-linux/relock_grace_test > "$OUT/relock-grace-test.txt"; then tail -10 "$OUT/relock-grace-test.txt"; echo "RE-LOCK GRACE TEST FAILED"; exit 1; fi
+tail -2 "$OUT/relock-grace-test.txt"
 if ! gcc -O2 -o tests-linux/apo_glue_test tests-linux/apo_glue_test.c -lm; then echo "APO GLUE TEST DID NOT BUILD"; exit 1; fi
 if ! tests-linux/apo_glue_test > "$OUT/apo-glue-test.txt"; then tail -20 "$OUT/apo-glue-test.txt"; echo "APO GLUE TEST FAILED"; exit 1; fi
 # 1.7.3.31: what each stage that cannot be switched off does to a clean tone and to a voice at his level. It reports
@@ -91,6 +127,9 @@ if ! tests-linux/vst_link_test > out/vst-link-test.txt; then tail -20 out/vst-li
 tail -2 out/vst-link-test.txt
 
 dotnet publish src/MicTune.csproj -c Release -o dist/publish -warnaserror | tail -2
+# 1.7.3.43: NOTICE.txt at the top of the tree is the only copy. The one under publish/ said 1.7.3.23 and was the one both
+# packages shipped, so the version in the package was three dozen releases stale. This copy keeps them from drifting again.
+cp NOTICE.txt publish/NOTICE.txt
 rm -f apo/*.lib apo/*.pdb
 cp dist/publish/SoundSetup.exe publish/nvdaControllerClient.dll publish/NVDA-CONTROLLER-CLIENT-LICENSE.txt apo/MicTuneAPO.dll apo/MicTuneVstHost.exe apo/MicTuneVstHost32.exe apo/MicTuneTestVst.dll publish/README.txt publish/LICENSES.txt publish/NOTICE.txt publish/COPYING.txt publish/diagnose.bat publish/diagnose.ps1 dist/SoundSetup/
 
@@ -102,5 +141,8 @@ cp dist/publish/SoundSetup.exe publish/nvdaControllerClient.dll publish/NVDA-CON
 mkdir -p dist/setup
 cp "$OUT/SoundSetup-$V-Setup.exe" publish/README.txt publish/LICENSES.txt publish/NOTICE.txt publish/COPYING.txt dist/setup/
 (cd dist/setup && zip -q -9 "$OUT/SoundSetup-$V-Setup.zip" SoundSetup-$V-Setup.exe README.txt LICENSES.txt NOTICE.txt COPYING.txt)
-(cd dist/SoundSetup && zip -q -9 "$OUT/SoundSetup-$V-portable.zip" SoundSetup.exe nvdaControllerClient.dll NVDA-CONTROLLER-CLIENT-LICENSE.txt MicTuneAPO.dll MicTuneVstHost.exe MicTuneTestVst.dll diagnose.bat diagnose.ps1 README.txt LICENSES.txt NOTICE.txt COPYING.txt)
+# 1.7.3.43: MicTuneVstHost32.exe was missing from this list, so a portable install had no 32-bit host at all and a
+# 32-bit plugin could not start there however the filter picked it. It is in dist/SoundSetup already (above); it now goes
+# into the zip, and publish/README.txt lists it too.
+(cd dist/SoundSetup && zip -q -9 "$OUT/SoundSetup-$V-portable.zip" SoundSetup.exe nvdaControllerClient.dll NVDA-CONTROLLER-CLIENT-LICENSE.txt MicTuneAPO.dll MicTuneVstHost.exe MicTuneVstHost32.exe MicTuneTestVst.dll diagnose.bat diagnose.ps1 README.txt LICENSES.txt NOTICE.txt COPYING.txt)
 ls -la "$OUT"

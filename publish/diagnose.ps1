@@ -166,8 +166,41 @@ Sec 'VST host (1.7.0.5, experimental)'
 Try-Do 'vst' {
     $o = Get-ItemProperty ($mt + '\OwnApo') -ErrorAction SilentlyContinue
     Say ('VstHostOn (1 = VST switched on in SoundSetup): ' + $o.VstHostOn + '   plugin file chosen: ' + $o.VstPlugin)
-    Say ('LiveVstState (0 off, 1 host running, 3 gave up after late blocks (a new try follows every 3 s, up to 6 tries in a row), 4 host could not start): ' + $o.LiveVstState + '   blocks sent: ' + $o.LiveVstBlocks + '   late blocks: ' + $o.LiveVstMisses)
+    # 1.7.3.43: 5 is the give-up that does not try again, and 3 is only the pause between tries now. The old text said a
+    # new try always follows, which stopped being true the moment the filter gave up for good.
+    Say ('LiveVstState (0 off, 1 a slot is running, 3 a slot stopped and a new try follows (3 s, then 30 s after six in a row), 4 a slot could not start, 5 a slot stopped for good: its VST host crashed three times without a minute of clean running between them, 6 a slot's host could not run at all, usually because it is from another build of SoundSetup than the filter; unticking and reticking the slot, choosing the plugin again, or Try again clears either, and a mismatch needs Setup run again): ' + $o.LiveVstState + '   blocks sent: ' + $o.LiveVstBlocks + '   late blocks: ' + $o.LiveVstMisses)
     $hostExe = Join-Path $here 'MicTuneVstHost.exe'; Say ('MicTuneVstHost.exe beside this script: ' + (Test-Path $hostExe))
+    # 1.7.3.43: the 32-bit host was never checked, so a missing MicTuneVstHost32.exe was invisible here. The filter picks
+    # the host by reading the plugin's own PE header, so this reads it too and says which one this plugin needs.
+    $host32 = Join-Path $here 'MicTuneVstHost32.exe'; Say ('MicTuneVstHost32.exe beside this script: ' + (Test-Path $host32))
+    # 1.7.3.43: every slot in the chain is checked, not slot 1 alone (a 32-bit plugin in slot 3 was invisible here), and a
+    # header that cannot be read says so in words instead of printing an empty machine value.
+    $pd0 = 'C:\ProgramData\MicTune\plugins'
+    for ($sn = 1; $sn -le 4; $sn++) {
+        $pn = $o.('VstPlugin' + $sn)
+        if (-not $pn -and $sn -eq 1) { $pn = $o.VstPlugin }   # slot 1 falls back to the old single-plugin value
+        if (-not $pn) { Say ('Slot ' + $sn + ' plugin bitness: no plugin in this slot.'); continue }
+        $chosen = Join-Path $pd0 $pn
+        if (-not (Test-Path $chosen)) { Say ('Slot ' + $sn + ' plugin bitness: the file ' + $chosen + ' is not in the plugin folder, so no host can load it.'); continue }
+        $machine = -1
+        try {
+            $fs = [System.IO.File]::OpenRead($chosen); $br = New-Object System.IO.BinaryReader($fs)
+            $fs.Position = 0x3C; $lfanew = $br.ReadInt32()
+            if ($lfanew -gt 0 -and $lfanew -lt 0x1000) { $fs.Position = $lfanew + 4; $machine = $br.ReadUInt16() }
+            $br.Close(); $fs.Close()
+        } catch { $machine = -1 }
+        if ($machine -eq 0x014c) { Say ('Slot ' + $sn + ' plugin bitness: 32-bit (PE machine 0x014c), so the filter needs MicTuneVstHost32.exe; that file is ' + (Test-Path $host32)) }
+        elseif ($machine -eq 0x8664) { Say ('Slot ' + $sn + ' plugin bitness: 64-bit (PE machine 0x8664), so the filter needs MicTuneVstHost.exe; that file is ' + (Test-Path $hostExe)) }
+        elseif ($machine -eq -1) { Say ('Slot ' + $sn + ' plugin bitness: the PE header of ' + $chosen + ' could not be read, so the filter assumes 64-bit and uses MicTuneVstHost.exe.') }
+        else { Say ('Slot ' + $sn + ' plugin bitness: ' + $chosen + ' has PE machine 0x' + ('{0:x4}' -f $machine) + ', which is neither 32-bit nor 64-bit x86, so the filter assumes 64-bit and uses MicTuneVstHost.exe.') }
+    }
+    # 1.7.3.43: only the filter for the ACTIVE microphone writes this, and only while VST is on, and it starts at 1, so 0
+    # with VST on means the settings thread never ran for this microphone; before, every installed filter wrote it twice a
+    # second for the life of the filter and it started at 0.
+    # 1.7.3.43: each slot's state as the filter sees it, which is the only place a slot that stopped (5) or whose host
+    # could not run (6) is visible in this file.
+    Say ('Slot states (0 off, 1 running, 3 between tries, 4 could not start, 5 stopped for good, 6 host could not run): slot 1 = ' + $o.LiveVstSlot1 + ', slot 2 = ' + $o.LiveVstSlot2 + ', slot 3 = ' + $o.LiveVstSlot3 + ', slot 4 = ' + $o.LiveVstSlot4)
+    Say ('Filter worker heartbeat (LiveVstWorkerTicks, written only by the filter for the active microphone and only while VST is on, twice a second, counting from 1: 0 with VST on means that filter never started its settings thread; a number that never changes means the thread has stopped): ' + $o.LiveVstWorkerTicks)
     $pd = 'C:\ProgramData\MicTune\plugins'; Say ('Plugin folder ' + $pd + ' exists: ' + (Test-Path $pd))
     if (Test-Path $pd) { Get-ChildItem $pd -ErrorAction SilentlyContinue | ForEach-Object { Say ('   ' + $_.Name + '  ' + $_.Length + ' bytes  ' + $_.LastWriteTime) } }
     $ip = 'C:\ProgramData\MicTune\vst-info.txt'
@@ -175,6 +208,16 @@ Try-Do 'vst' {
     $cp = 'C:\ProgramData\MicTune\vst-crash.txt'; if (Test-Path $cp) { Say ('CRASH MARKER (plugin|count; 2 means blocked): ' + (Get-Content $cp -Raw)) }
     $hl = 'C:\ProgramData\MicTune\vst-host.log'
     if (Test-Path $hl) { Say 'Last 40 lines of vst-host.log:'; Get-Content $hl -Tail 40 | ForEach-Object { Say ('   ' + $_) } } else { Say 'No vst-host.log.' }
+    # 1.7.3.43: the host and the filter have to be from the same SoundSetup build. A host from another build refuses the
+    # block it is given (exit code 3 or 4), and the filter then shows the slot as "could not start"; this line is what
+    # tells that apart from a plugin that will not load.
+    if (Test-Path $hl) {
+        $hv = @(Get-Content $hl | Where-Object { $_ -match 'host [0-9.]+ started' } | Select-Object -Last 1)
+        $hostVer = 'no host has started yet'
+        if ($hv.Count -gt 0 -and ($hv[0] -match 'host ([0-9.]+) started')) { $hostVer = $Matches[1] }
+        $filterVer = $o.FilterVersion
+        Say ('Build check: filter ' + $filterVer + ', VST host ' + $hostVer + $(if ($filterVer -and $hostVer -ne 'no host has started yet' -and $hostVer -ne $filterVer) { ' - THEY DIFFER: run Setup again so the host matches the filter' } else { '' }))
+    }
     if (Test-Path $hl) { $pl = @(Get-Content $hl -Tail 400 | Where-Object { $_ -match 'saved parameter|no saved parameters' } | Select-Object -Last 20); if ($pl.Count -gt 0) { Say 'Saved-parameter lines of vst-host.log (what was applied when the host started or when a value changed, and what the plugin read back):'; $pl | ForEach-Object { Say ('   ' + $_) } } else { Say 'No saved-parameter lines in vst-host.log yet.' } }
     $o2 = Get-ItemProperty ($mt + '\OwnApo') -ErrorAction SilentlyContinue; Say ('Saved parameter values (registry VstParams, what SoundSetup keeps): ' + $o2.VstParams + '   change counter VstParamSeq: ' + $o2.VstParamSeq)
     if (Test-Path $hl) { $cl = @(Get-Content $hl | Where-Object { $_ -match 'CRASH' } | Select-Object -Last 20); if ($cl.Count -gt 0) { Say 'CRASH lines of vst-host.log (they say which step the host was in; this block is separate so other lines never push it out):'; $cl | ForEach-Object { Say ('   ' + $_) } } else { Say 'No CRASH lines in vst-host.log.' } }

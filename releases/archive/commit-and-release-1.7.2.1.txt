@@ -1,0 +1,16 @@
+How to publish MicTune 1.7.2.1 (same steps as 1.7.2.0, one change: the repo folder is replaced by the new organized tree)
+
+1. Open your MicTune repo folder on your PC.
+2. Delete everything in it EXCEPT the hidden folder named .git. This removes the old 1.4.0 files; the zip holds the whole new tree.
+3. Unzip MicTune-1.7.2.1-main-repo.zip into that folder.
+4. In a terminal in that folder:
+   git add -A
+   git commit -m "1.7.2.1: check for updates at most once every 23 hours; repo organized into docs/ and releases/"
+   git tag v1.7.2.1
+   git push
+   git push origin v1.7.2.1
+5. On https://github.com/JC-Fries-Studio/MicTune/releases/new choose the tag v1.7.2.1, set the title to "MicTune 1.7.2.1", paste the text of RELEASE-NOTES-1.7.2.1.md as the description, and attach these three files with their names unchanged (the updater finds them by name):
+   - MicTune-1.7.2.1-Setup.exe
+   - MicTune-1.7.2.1-Setup.exe.sha256
+   - MicTune-1.7.2.1-portable.zip
+6. Publish the release.
