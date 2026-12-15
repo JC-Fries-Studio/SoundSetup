@@ -1,0 +1,696 @@
+// Vst.cs (1.7.0, EXPERIMENTAL): the app side of SoundSetup's VST2 hosting. The plugin runs in MicTuneVstHost.exe, started by the audio filter.
+// The app and the host talk through SoundSetup's registry key (app writes, host reads) and C:\ProgramData\MicTune\vst-info.txt (host writes, app reads).
+using Microsoft.Win32;
+using System.Globalization;
+using System.Text;
+
+namespace SoundSetup;
+
+/// <summary>1.7.3.37: how a parameter is changed, from the plugin's own description of it (VST2 effGetParameterProperties).
+/// Switch = on/off, Stepped = whole steps, Continuous = the plugin's own float range, Unknown = the plugin does not
+/// describe it, so it is treated as continuous.</summary>
+public enum VstParamKind { Unknown, Continuous, Switch, Stepped }
+
+public sealed record VstParam(int Index, string Name, string Display, string Label, double Value, int Flags = 0, int StepInt = 0, int LargeStepInt = 0)
+{
+    /// <summary>1 = switch, 2 = integer min/max, 4 = float step, 8 = integer step (VST2's parameter property flags).</summary>
+    public const int FlagSwitch = 1, FlagInteger = 2, FlagFloatStep = 4, FlagIntStep = 8;
+
+    public VstParamKind Kind => (Flags & FlagSwitch) != 0 ? VstParamKind.Switch
+        : (Flags & (FlagIntStep | FlagInteger)) != 0 || StepInt > 0 ? VstParamKind.Stepped
+        : Flags == 0 ? VstParamKind.Unknown : VstParamKind.Continuous;
+
+    /// <summary>How many steps the parameter has, or 0 when it is continuous or not described.</summary>
+    public int Steps => Kind == VstParamKind.Switch ? 2 : Kind == VstParamKind.Stepped ? (StepInt > 0 ? StepInt : (Flags & FlagInteger) != 0 ? 127 : 0) : 0;
+}
+
+public sealed class VstInfo
+{
+    public string State = "none";
+    public string File = "", Name = "", Vendor = "", Updated = "";
+    public int Inputs, Outputs, Delay, ParamCount, Rate;
+    public bool HasChunks;
+    public string ChunkBase64 = "";
+    public List<VstParam> Params = new();
+    public bool Loaded => State == "loaded";
+}
+
+public static class Vst
+{
+    public const string HostFileName = "MicTuneVstHost.exe";
+    // 1.7.3.9: this stays MicTune. MicTuneVstHost.exe and the filter DLL are shipped binaries that read and write
+    // this folder by that name, so the app must look in the same place or the VST chain would stop finding its plugin.
+    public static string DataDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "MicTune");
+    public static string PluginDir => Path.Combine(DataDir, "plugins");
+    public static string InfoPath => Path.Combine(DataDir, "vst-info.txt");
+    public static string CrashPath => Path.Combine(DataDir, "vst-crash.txt");
+    public const long MaxPluginBytes = 60L * 1024 * 1024;
+
+    // ---------- pure logic (unit tested on Linux) ----------
+
+    /// <summary>Reads the text the host writes. Lines it does not know are ignored. Never throws.</summary>
+    public static VstInfo ParseInfo(string text)
+    {
+        var info = new VstInfo();
+        foreach (string raw in text.Split('\n'))
+        {
+            string line = raw.TrimEnd('\r');
+            int eq = line.IndexOf('=');
+            if (eq <= 0) continue;
+            string k = line[..eq], v = line[(eq + 1)..];
+            switch (k)
+            {
+                case "state": info.State = v.StartsWith("loaded") ? "loaded" : v; break;
+                case "file": info.File = v; break;
+                case "name": info.Name = v.Trim(); break;
+                case "vendor": info.Vendor = v.Trim(); break;
+                case "updated": info.Updated = v; break;
+                case "inputs": info.Inputs = ToInt(v); break;
+                case "outputs": info.Outputs = ToInt(v); break;
+                case "delay": info.Delay = ToInt(v); break;
+                case "rate": info.Rate = ToInt(v); break;
+                case "params": info.ParamCount = ToInt(v); break;
+                case "chunks": info.HasChunks = v == "1"; break;
+                case "chunk": info.ChunkBase64 = v.Trim(); break;
+                default:
+                    if (k.Length > 1 && k[0] == 'p' && int.TryParse(k.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out int idx))
+                    {
+                        var parts = v.Split('|');
+                        if (parts.Length >= 4 && double.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out double val))
+                        {
+                            // 1.7.3.37: the plugin's own description comes after the four fields every older host wrote, so a
+                            // missing tail simply means "not described" and the parameter is treated as continuous.
+                            int flags = parts.Length > 4 && int.TryParse(parts[4].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int f0) ? f0 : 0;
+                            int step = parts.Length > 5 && int.TryParse(parts[5].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int s0) ? s0 : 0;
+                            int large = parts.Length > 6 && int.TryParse(parts[6].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int l0) ? l0 : 0;
+                            info.Params.Add(new VstParam(idx, parts[0].Trim(), parts[1].Trim(), parts[2].Trim(), Math.Clamp(val, 0, 1), flags, step, large));
+                        }
+                    }
+                    break;
+            }
+        }
+        return info;
+    }
+
+    static int ToInt(string v) => int.TryParse(v.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) ? n : 0;
+
+    /// <summary>1.7.3.37: the value one arrow press gives a parameter. A switch flips, a stepped one moves by whole steps,
+    /// a continuous one moves by a hundredth or, with Shift, a tenth, and every result is kept inside 0..1 and on the
+    /// parameter's own step grid so the plugin always sees a value it can display.</summary>
+    public static double StepValue(VstParam p, double value, int direction, bool coarse)
+    {
+        if (p.Kind == VstParamKind.Switch) return value < 0.5 ? 1.0 : 0.0;
+        int steps = p.Steps;
+        if (steps > 1)
+        {
+            double per = 1.0 / (steps - 1);
+            double at = Math.Round(value / per) + direction * (coarse ? Math.Max(1, steps / 10) : 1);
+            at = Math.Clamp(at, 0, steps - 1);
+            return Math.Clamp(at * per, 0, 1);
+        }
+        return Math.Clamp(Math.Round(value + direction * (coarse ? 0.1 : 0.01), 6), 0, 1);
+    }
+
+    /// <summary>1.7.3.37: what is said out loud after a change: the parameter's name, the plugin's own value text with its
+    /// unit, and how it is being changed. Short, because it is spoken on every arrow press.</summary>
+    public static string SpeakParam(VstParam p, string display, string label, double value)
+    {
+        string unit = (display + " " + label).Trim();
+        if (unit.Length == 0) unit = (value * 100).ToString("0.#", CultureInfo.InvariantCulture) + " percent";
+        string how = p.Kind switch
+        {
+            VstParamKind.Switch => value < 0.5 ? "switch, off" : "switch, on",
+            VstParamKind.Stepped => "step " + Math.Round(value * (Math.Max(2, p.Steps) - 1) + 1) + " of " + Math.Max(2, p.Steps),
+            _ => "continuous, " + (value * 100).ToString("0.#", CultureInfo.InvariantCulture) + " percent",
+        };
+        return p.Name + ": " + unit + ", " + how;
+    }
+
+    /// <summary>"3=0.500000;7=0.250000": the text the host applies with setParameter.</summary>
+    public static string ParamsText(IEnumerable<(int index, double value)> values) =>
+        string.Join(";", values.Select(p => p.index.ToString(CultureInfo.InvariantCulture) + "=" + Math.Clamp(p.value, 0, 1).ToString("0.000000", CultureInfo.InvariantCulture)));
+
+    /// <summary>Reads "3=0.5;7=0.25" into index/value pairs. Bad pieces are skipped.</summary>
+    public static SortedDictionary<int, double> ParseParamsText(string? text)
+    {
+        var d = new SortedDictionary<int, double>();
+        if (string.IsNullOrWhiteSpace(text)) return d;
+        foreach (var piece in text.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = piece.IndexOf('=');
+            if (eq <= 0) continue;
+            if (int.TryParse(piece[..eq].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int i) && i >= 0
+                && double.TryParse(piece[(eq + 1)..].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double v) && !double.IsNaN(v))
+                d[i] = Math.Clamp(v, 0, 1);
+        }
+        return d;
+    }
+
+    /// <summary>1.7.0.2: put ONLY the changed parameters into the saved text and keep every other saved value as it is. In 1.7.0.1 the whole list was
+    /// written from the window's copy, which was refilled from the plugin's read-back, so an edit could undo an earlier edit of another parameter.</summary>
+    public static string MergeParamsText(string? existing, IEnumerable<(int index, double value)> changes)
+    {
+        var d = ParseParamsText(existing);
+        foreach (var (i, v) in changes) if (i >= 0) d[i] = Math.Clamp(double.IsNaN(v) ? 0 : v, 0, 1);
+        return ParamsText(d.Select(kv => (kv.Key, kv.Value)));
+    }
+
+    /// <summary>Import of the SAME plugin file name keeps the saved parameter values and saved state; a different plugin starts clean.</summary>
+    public static bool KeepSettingsOnImport(string? currentPluginName, string newName) =>
+        !string.IsNullOrEmpty(currentPluginName) && string.Equals(currentPluginName, newName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A plugin file name the host accepts: no folders, only plain characters. Returns null when nothing usable is left.</summary>
+    public static string? SafeFileName(string fileName)
+    {
+        string n = Path.GetFileName(fileName);
+        var sb = new StringBuilder();
+        foreach (char c in n) sb.Append(char.IsLetterOrDigit(c) || c is '.' or '-' or '_' or ' ' or '(' or ')' ? c : '_');
+        string r = sb.ToString().Trim().Trim('.');
+        if (r.Contains("..") || r.Length == 0 || r.Length > 150) return null;
+        return r.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? r : null;
+    }
+
+    /// <summary>Why a file cannot be a 64-bit Windows DLL (null when it looks right). Reads only the PE header.</summary>
+    public static string? CheckPlugin64(byte[] head)
+    {
+        if (head.Length < 0x40 || head[0] != 'M' || head[1] != 'Z') return "This is not a Windows .dll file.";
+        int pe = BitConverter.ToInt32(head, 0x3C);
+        if (pe < 0 || pe + 26 > head.Length || head[pe] != 'P' || head[pe + 1] != 'E') return "This is not a Windows .dll file.";
+        ushort machine = BitConverter.ToUInt16(head, pe + 4);
+        ushort chars = BitConverter.ToUInt16(head, pe + 22);
+        if (machine == 0x014C) return "This is a 32-bit plugin. SoundSetup needs the 64-bit version of the plugin (for example loudmax64.dll).";
+        if (machine != 0x8664) return "This .dll is not for 64-bit Windows.";
+        if ((chars & 0x2000) == 0) return "This file is a program, not a plugin .dll.";
+        return null;
+    }
+
+    /// <summary>1.7.3.35: 32- and 64-bit plugins are both allowed now (the filter starts the matching host for each).
+    /// Why a file cannot be a Windows plugin .dll (null when it looks right). Reads only the PE header.</summary>
+    public static string? CheckPluginAny(byte[] head)
+    {
+        if (head.Length < 0x40 || head[0] != 'M' || head[1] != 'Z') return "This is not a Windows .dll file.";
+        int pe = BitConverter.ToInt32(head, 0x3C);
+        if (pe < 0 || pe + 26 > head.Length || head[pe] != 'P' || head[pe + 1] != 'E') return "This is not a Windows .dll file.";
+        ushort machine = BitConverter.ToUInt16(head, pe + 4);
+        ushort chars = BitConverter.ToUInt16(head, pe + 22);
+        if (machine != 0x8664 && machine != 0x014C) return "This .dll is not for Windows (neither 32-bit nor 64-bit x86).";
+        if ((chars & 0x2000) == 0) return "This file is a program, not a plugin .dll.";
+        return null;
+    }
+
+    public const string PresetHeader = "SoundSetup VST preset 1";
+
+    public static string PresetText(string pluginFile, VstInfo info, IEnumerable<(int index, double value)> values)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine(PresetHeader);
+        sb.AppendLine("plugin=" + pluginFile);
+        foreach (var (i, v) in values) sb.AppendLine("p" + i.ToString(CultureInfo.InvariantCulture) + "=" + Math.Clamp(v, 0, 1).ToString("0.000000", CultureInfo.InvariantCulture));
+        if (info.ChunkBase64.Length > 0) sb.AppendLine("chunk=" + info.ChunkBase64);
+        return sb.ToString();
+    }
+
+    /// <summary>Reads a preset file. Returns null for text that is not a SoundSetup VST preset.</summary>
+    public static (string plugin, List<(int index, double value)> values, string chunk)? ParsePreset(string text)
+    {
+        var lines = text.Replace("\r", "").Split('\n');
+        if (lines.Length == 0 || lines[0].Trim() != PresetHeader) return null;
+        string plugin = "", chunk = "";
+        var values = new List<(int, double)>();
+        foreach (string l in lines.Skip(1))
+        {
+            int eq = l.IndexOf('=');
+            if (eq <= 0) continue;
+            string k = l[..eq], v = l[(eq + 1)..].Trim();
+            if (k == "plugin") plugin = v;
+            else if (k == "chunk") { if (v.All(c => char.IsLetterOrDigit(c) || c is '+' or '/' or '=') && v.Length <= 90000) chunk = v; }
+            else if (k.Length > 1 && k[0] == 'p' && int.TryParse(k.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out int i) && i < 4096
+                     && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) && !double.IsNaN(d))
+                values.Add((i, Math.Clamp(d, 0, 1)));
+        }
+        return (plugin, values, chunk);
+    }
+
+    /// <summary>Plain words for the state the host reports, for the window and for screen readers.</summary>
+    /// <summary>1.7.3.41: each slot's state as the filter sees it right now (0 off, 1 running, 3 gave up, 4 could not
+    /// start), or -1 when the filter has not published one. The report file is written when the host loads the plugin, so
+    /// it cannot show a slot that failed while it was running; this can.</summary>
+    public static int SlotLiveState(int slot)
+    {
+        try
+        {
+            using var k = Registry.LocalMachine.OpenSubKey(OwnApo.ParamsPath);
+            return k?.GetValue("LiveVstSlot" + (slot + 1)) is int v ? v : -1;
+        }
+        catch { return -1; }
+    }
+
+    public static string StateText(VstInfo? info, bool hostOn, bool hostExeThere, bool hostRunning = true, int liveState = -1)
+    {
+        if (!hostExeThere) return "MicTuneVstHost.exe is missing next to SoundSetup. Run Setup again.";
+        /* 1.7.3.41 (MEDIUM 10): what the filter sees now wins over the file, which is only written on load. This is not
+           gated on the file any more: a plugin that hangs on its very first load never writes one, and that is exactly
+           the case this has to show. */
+        if (hostOn && (liveState == 3 || liveState == 4))
+        {
+            string who = info != null && info.Name.Length > 0 ? info.Name
+                       : info != null && info.File.Length > 0 ? info.File
+                       : "The plugin in this slot";
+            return liveState == 3
+                ? who + " stopped working while the microphone was running, so the sound goes through without it. SoundSetup tries it again by itself after a short pause; Try again forces it now."
+                : who + " could not start, so the sound goes through without it. Try again reloads it; if it keeps failing, take it out of the chain.";
+        }
+        if (info == null) return hostOn
+            ? "No report from the VST host yet. It starts when an app uses the microphone, with the own mic filter installed and Safe mode off."
+            : "VST is off. No plugin has been loaded yet.";
+        string s = info.State;
+        if (info.Loaded && hostOn && !hostRunning)   // 1.7.0.3: the info file is old: the host only runs while an app uses the microphone
+            return (info.Name.Length > 0 ? info.Name : info.File) + " is not running right now. The VST host runs only while an app uses the microphone. What you set is saved, and it is applied the next time the host starts. What the list shows from the plugin itself was read the last time it ran."
+                + (info.Updated.Length > 0 ? " Last report from " + info.Updated + "." : "");
+        if (info.Loaded)
+            return (info.Name.Length > 0 ? info.Name : info.File) + " is loaded in the VST host" + (info.Vendor.Length > 0 ? " (" + info.Vendor + ")" : "") + "."
+                + (hostOn ? "" : " The VST switch is off, so the sound does not go through it.")
+                + (info.Delay > 0 ? " Latency: " + info.Delay + " samples" + (info.Rate > 0 ? " (" + (info.Delay * 1000.0 / info.Rate).ToString("0.0", CultureInfo.InvariantCulture) + " ms)" : "") + ", which the filter adds to its own delay." : "")
+                + (info.Updated.Length > 0 ? " Report from " + info.Updated + "." : "");
+        if (s == "none") return "No plugin chosen. Press Import plugin file.";
+        if (s.StartsWith("failed:") || s.StartsWith("blocked:")) return "The plugin is not working. " + s[(s.IndexOf(':') + 1)..].Trim();
+        return "VST host state: " + s;
+    }
+
+    // ---------- Windows side (not unit tested, untested on real Windows when written) ----------
+
+    public static bool HostExeThere()
+    {
+        try { return File.Exists(Path.Combine(AppContext.BaseDirectory, HostFileName)); } catch { return false; }
+    }
+
+    /// <summary>True while MicTuneVstHost.exe is running (it runs only while an app has the microphone open).</summary>
+    public static bool HostRunning()
+    {
+        try { var ps = System.Diagnostics.Process.GetProcessesByName("MicTuneVstHost"); bool any = ps.Length > 0; foreach (var p in ps) p.Dispose(); return any; } catch { return true; }
+    }
+
+    public static bool HostOn()
+    {
+        try { using var k = Registry.LocalMachine.OpenSubKey(OwnApo.ParamsPath); return k?.GetValue("VstHostOn") is int v && v == 1; } catch { return false; }
+    }
+
+    public static string PluginFile()
+    {
+        try { using var k = Registry.LocalMachine.OpenSubKey(OwnApo.ParamsPath); return k?.GetValue("VstPlugin") as string ?? ""; } catch { return ""; }
+    }
+
+    public static VstInfo? ReadInfo()
+    {
+        try { return File.Exists(InfoPath) ? ParseInfo(File.ReadAllText(InfoPath, Encoding.UTF8)) : null; } catch { return null; }
+    }
+
+    static int NextSeq(RegistryKey k, string name) => (k.GetValue(name) is int v ? v : 0) + 1;
+
+    static string? Write(Action<RegistryKey> w)
+    {
+        try { using var k = Registry.LocalMachine.CreateSubKey(OwnApo.ParamsPath); w(k); return null; }
+        catch (Exception ex) { return "Could not save the setting (" + ex.Message + "). The own mic filter must be installed first."; }
+    }
+
+    public static string? SetHostOn(bool on) => Write(k => k.SetValue("VstHostOn", on ? 1 : 0, RegistryValueKind.DWord));
+
+    // ---------- 1.7.3.35: the chain ----------
+    // Up to four slots, each one its own host process. The order lives in VstChain ("2,1"), and each slot keeps its own
+    // VstPlugin<n>, VstSlotOn<n>, VstParams<n>/VstParamSeq<n>, VstChunk<n>/VstChunkSeq<n> and VstReloadSeq<n>. The old
+    // unsuffixed values stay exactly as they were, so putting 1.7.3.34 back still finds its single plugin.
+
+    /// <summary>The slots in the chain, in order, 0-based (0..3). Empty when nothing is chained.</summary>
+    public static int[] Chain()
+    {
+        try { using var k = Registry.LocalMachine.OpenSubKey(OwnApo.ParamsPath); return ParseChain(k?.GetValue("VstChain") as string); }
+        catch { return Array.Empty<int>(); }
+    }
+
+    /// <summary>"2,1" becomes {1,0}: what the filter reads. Duplicates and anything outside 1..4 are dropped, so a
+    /// damaged value can never make the filter run a slot twice.</summary>
+    public static int[] ParseChain(string? text)
+    {
+        var list = new List<int>();
+        if (string.IsNullOrWhiteSpace(text)) return Array.Empty<int>();
+        foreach (string part in text.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!int.TryParse(part.Trim(), out int v)) continue;
+            if (v < 1 || v > 4) continue;                 // written as 1..4 for a person to read
+            if (list.Contains(v - 1)) continue;
+            list.Add(v - 1);
+        }
+        return list.ToArray();
+    }
+
+    /// <summary>The chain as the registry text a person can read: {1,0} becomes "2,1".</summary>
+    public static string ChainText(IEnumerable<int> slots)
+        => string.Join(",", slots.Where(s => s >= 0 && s < 4).Distinct().Select(s => (s + 1).ToString(CultureInfo.InvariantCulture)));
+
+    public static string? SetChain(IEnumerable<int> slots) => Write(k => k.SetValue("VstChain", ChainText(slots), RegistryValueKind.String));
+
+    public static bool SlotOn(int slot)
+    {
+        try { using var k = Registry.LocalMachine.OpenSubKey(OwnApo.ParamsPath); return k?.GetValue("VstSlotOn" + (slot + 1)) is not int v || v != 0; }
+        catch { return true; }
+    }
+
+    public static string? SetSlotOn(int slot, bool on) => Write(k => k.SetValue("VstSlotOn" + (slot + 1), on ? 1 : 0, RegistryValueKind.DWord));
+
+    public static string SlotPlugin(int slot)
+    {
+        try
+        {
+            using var k = Registry.LocalMachine.OpenSubKey(OwnApo.ParamsPath);
+            string own = k?.GetValue("VstPlugin" + (slot + 1)) as string ?? "";
+            if (own.Length == 0 && slot == 0) own = k?.GetValue("VstPlugin") as string ?? "";   // the old single plugin
+            return own;
+        }
+        catch { return ""; }
+    }
+
+    /// <summary>Puts a plugin in a slot and tells that slot's host to load it. The slot joins the chain if it was not in it.</summary>
+    public static string? SetSlotPlugin(int slot, string path)
+    {
+        return Write(k =>
+        {
+            k.SetValue("VstPlugin" + (slot + 1), path, RegistryValueKind.String);
+            k.SetValue("VstReloadSeq" + (slot + 1), NextSeq(k, "VstReloadSeq" + (slot + 1)), RegistryValueKind.DWord);
+            var chain = ParseChain(k.GetValue("VstChain") as string).ToList();
+            if (!chain.Contains(slot)) { chain.Add(slot); k.SetValue("VstChain", ChainText(chain), RegistryValueKind.String); }
+        });
+    }
+
+    /// <summary>Takes a slot out of the chain. Its settings stay, so putting it back is one click.</summary>
+    public static string? RemoveSlot(int slot)
+        => Write(k => k.SetValue("VstChain", ChainText(ParseChain(k.GetValue("VstChain") as string).Where(x => x != slot)), RegistryValueKind.String));
+
+    /// <summary>Moves a slot one place earlier (-1) or later (+1) in the chain.</summary>
+    public static string? MoveSlot(int slot, int by)
+    {
+        return Write(k =>
+        {
+            var chain = ParseChain(k.GetValue("VstChain") as string).ToList();
+            int at = chain.IndexOf(slot), to = at + by;
+            if (at < 0 || to < 0 || to >= chain.Count) return;
+            (chain[at], chain[to]) = (chain[to], chain[at]);
+            k.SetValue("VstChain", ChainText(chain), RegistryValueKind.String);
+        });
+    }
+
+    /// <summary>
+    /// 1.7.3.35: a chain that has never been written takes over the single plugin of 1.7.3.34 and earlier as slot 1, with
+    /// its saved parameters and its saved state, and leaves the old values in place so an older build still finds them.
+    /// Called once at start; does nothing once VstChain exists.
+    /// </summary>
+    public static string? EnsureChain()
+    {
+        return Write(k =>
+        {
+            bool have = k.GetValue("VstChain") is string;
+            string old = k.GetValue("VstPlugin") as string ?? "";
+            /* 1.7.3.41: an empty VstChain sitting next to a VstPlugin is what a slot removal left behind, because the old
+               single-plugin values are kept for rollback. This used to return as soon as VstChain existed, so that state
+               was never repaired and the plugin looked lost. A chain that names at least one slot is left alone. */
+            if (have && (old.Length == 0 || ParseChain(k.GetValue("VstChain") as string).Length > 0)) return;
+            if (old.Length == 0) { k.SetValue("VstChain", "", RegistryValueKind.String); return; }
+            k.SetValue("VstChain", "1", RegistryValueKind.String);
+            k.SetValue("VstPlugin1", old, RegistryValueKind.String);
+            k.SetValue("VstSlotOn1", 1, RegistryValueKind.DWord);
+            foreach (string name in new[] { "VstParams", "VstChunk" })
+                if (k.GetValue(name) is string v && v.Length > 0) k.SetValue(name + "1", v, RegistryValueKind.String);
+            foreach (string name in new[] { "VstParamSeq", "VstChunkSeq" })
+                if (k.GetValue(name) is int v) k.SetValue(name + "1", v, RegistryValueKind.DWord);
+        });
+    }
+
+    /// <summary>1.7.3.41: copies of plugin files that no slot uses any more. An upgrade leaves the previous version's copy
+    /// in C:\ProgramData\MicTune\plugins for ever: a plugin that was replaced, or a slot an older build cleared without
+    /// deleting the file. Only files in this folder whose name no slot names are removed, so a plugin in use is never
+    /// touched, and the count is returned for the log. The directory and the names come in as arguments so this can be
+    /// tested without Windows.</summary>
+    public static int CleanPluginCopies(string dir, IEnumerable<string> slotFiles)
+    {
+        int removed = 0;
+        try
+        {
+            if (!Directory.Exists(dir)) return 0;
+            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string n in slotFiles) if (!string.IsNullOrWhiteSpace(n)) used.Add(Path.GetFileName(n));
+            /* 1.7.3.41: when not one slot name could be read (the key is missing, or a read failed) this is not evidence
+               that no slot uses anything: it is evidence that we know nothing, and emptying his imported plugin files is
+               the one outcome that must never happen. Do nothing. */
+            if (used.Count == 0) return 0;
+            foreach (string f in Directory.GetFiles(dir))
+            {
+                if (used.Contains(Path.GetFileName(f))) continue;
+                try { File.Delete(f); removed++; } catch { }
+            }
+        }
+        catch { }
+        return removed;
+    }
+
+    /// <summary>1.7.3.41: the same cleanup with the app's own folder and its four slots.</summary>
+    public static int CleanPluginCopies()
+        => CleanPluginCopies(PluginDir, new[] { SlotPlugin(0), SlotPlugin(1), SlotPlugin(2), SlotPlugin(3) });
+
+    /// <summary>The host's report for one slot. Slot 1 falls back to the old single file, which is what 1.7.3.34 wrote.</summary>
+    public static VstInfo? ReadInfo(int slot)
+    {
+        try
+        {
+            string f = Path.Combine(DataDir, "vst-info-" + (slot + 1) + ".txt");
+            if (!File.Exists(f) && slot == 0) f = InfoPath;
+            return File.Exists(f) ? ParseInfo(File.ReadAllText(f, Encoding.UTF8)) : null;
+        }
+        catch { return null; }
+    }
+
+    // 1.7.3.35: per-slot settings. Slot 1 is also written under the old unsuffixed name (VstParams, VstChunk, VstReloadSeq,
+    // VstParamSeq, VstChunkSeq), so putting 1.7.3.34 back finds its single plugin with the values it had. An older build
+    // never sees slots 2 to 4 at all, and ignores the slot names it does not know.
+    static void SetSlotStr(RegistryKey k, int slot, string name, string value, RegistryValueKind kind)
+    {
+        k.SetValue(name + (slot + 1), value, kind);
+        if (slot == 0) k.SetValue(name, value, kind);
+    }
+
+    static void DelSlotValue(RegistryKey k, int slot, string name)
+    {
+        k.DeleteValue(name + (slot + 1), false);
+        if (slot == 0) k.DeleteValue(name, false);
+    }
+
+    static void BumpSlotSeq(RegistryKey k, int slot, string name)
+    {
+        k.SetValue(name + (slot + 1), NextSeq(k, name + (slot + 1)), RegistryValueKind.DWord);
+        if (slot == 0) k.SetValue(name, NextSeq(k, name), RegistryValueKind.DWord);
+    }
+
+    /// <summary>The values saved for one slot. Slot 1 falls back to the old single-plugin value.</summary>
+    public static SortedDictionary<int, double> SlotParams(int slot)
+    {
+        try
+        {
+            using var k = Registry.LocalMachine.OpenSubKey(OwnApo.ParamsPath);
+            string? text = k?.GetValue("VstParams" + (slot + 1)) as string;
+            if (string.IsNullOrEmpty(text) && slot == 0) text = k?.GetValue("VstParams") as string;
+            return ParseParamsText(text);
+        }
+        catch { return new SortedDictionary<int, double>(); }
+    }
+
+    /// <summary>Saves ONE changed parameter of one slot, merged into that slot's saved values.</summary>
+    public static string? SetSlotParam(int slot, int index, double value)
+    {
+        return Write(k =>
+        {
+            /* 1.7.3.41: slot 1 reads through to the old single VstParams when its own value is missing (SlotParams), so a
+               write has to merge into that same base. Merging into nothing dropped the values an older build had saved. */
+            string? baseText = k.GetValue("VstParams" + (slot + 1)) as string;
+            if (string.IsNullOrEmpty(baseText) && slot == 0) baseText = k.GetValue("VstParams") as string;
+            string merged = MergeParamsText(baseText, new[] { (index, value) });
+            SetSlotStr(k, slot, "VstParams", merged, RegistryValueKind.String);
+            BumpSlotSeq(k, slot, "VstParamSeq");
+        });
+    }
+
+    /// <summary>A whole saved state (the plugin's own chunk and every parameter) for one slot.</summary>
+    public static string? SetSlotState(int slot, string chunkBase64, IEnumerable<(int index, double value)> values)
+    {
+        string text = ParamsText(values);
+        return Write(k =>
+        {
+            if (chunkBase64.Length > 0) { SetSlotStr(k, slot, "VstChunk", chunkBase64, RegistryValueKind.String); BumpSlotSeq(k, slot, "VstChunkSeq"); }
+            if (text.Length > 0) { SetSlotStr(k, slot, "VstParams", text, RegistryValueKind.String); BumpSlotSeq(k, slot, "VstParamSeq"); }
+        });
+    }
+
+    public static string? RefreshSlot(int slot) => Write(k => BumpSlotSeq(k, slot, "VstRefreshSeq"));
+
+    public static string? TryAgainSlot(int slot)
+    {
+        try { string c = Path.Combine(DataDir, "vst-crash-" + (slot + 1) + ".txt"); if (File.Exists(c)) File.Delete(c); } catch { }
+        return Write(k => BumpSlotSeq(k, slot, "VstReloadSeq"));
+    }
+
+    /// <summary>Copies a plugin the user picked into the plugin folder and puts it in one slot. A 32-bit plugin is allowed
+    /// here: the filter picks the 32-bit host for it by reading the file's own header.</summary>
+    public static string? ImportInto(int slot, string sourcePath)
+    {
+        try
+        {
+            var fi = new FileInfo(sourcePath);
+            if (!fi.Exists) return "That file was not found.";
+            if (fi.Length > MaxPluginBytes) return "That file is larger than 60 MB. It is not a normal VST plugin.";
+            byte[] head = new byte[1024];
+            using (var fs = fi.OpenRead()) { int n = fs.Read(head, 0, head.Length); Array.Resize(ref head, n); }
+            string? bad = CheckPluginAny(head);
+            if (bad != null) return bad;
+            string? name = SafeFileName(fi.Name);
+            if (name == null) return "The file name is not usable. Rename it to something like loudmax64.dll and try again.";
+            if (!Directory.Exists(DataDir)) return "Install the own mic filter first (Alt+J). The plugin folder is made by it.";
+            Directory.CreateDirectory(PluginDir);
+            File.Copy(fi.FullName, Path.Combine(PluginDir, name), overwrite: true);
+            try { string c = Path.Combine(DataDir, "vst-crash-" + (slot + 1) + ".txt"); if (File.Exists(c)) File.Delete(c); } catch { }
+            string? err = Write(k =>
+            {
+                bool keep = KeepSettingsOnImport(SlotPlugin(slot), name);   // the same file name keeps that slot's saved values
+                SetSlotStr(k, slot, "VstPlugin", name, RegistryValueKind.String);
+                if (!keep) { DelSlotValue(k, slot, "VstParams"); DelSlotValue(k, slot, "VstChunk"); }
+                var chain = ParseChain(k.GetValue("VstChain") as string).ToList();
+                if (!chain.Contains(slot)) { chain.Add(slot); k.SetValue("VstChain", ChainText(chain), RegistryValueKind.String); }
+                BumpSlotSeq(k, slot, "VstReloadSeq");
+            });
+            return err;
+        }
+        catch (UnauthorizedAccessException) { return "Windows would not let SoundSetup copy the plugin into C:\\ProgramData\\MicTune\\plugins. Run Install own mic filter (Alt+J) again, then retry. If the plugin is in use right now, set VST off, wait a few seconds and retry."; }
+        catch (IOException ex) { return "Could not copy the plugin (" + ex.Message + "). If it is in use, set VST off, wait a few seconds and retry."; }
+    }
+
+    /// <summary>Takes a plugin out of one slot and forgets that slot's settings. The file stays while another slot uses it.</summary>
+    public static string? ClearSlot(int slot)
+    {
+        string name = SlotPlugin(slot);
+        string? err = Write(k =>
+        {
+            DelSlotValue(k, slot, "VstPlugin");
+            DelSlotValue(k, slot, "VstParams");
+            DelSlotValue(k, slot, "VstChunk");
+            k.SetValue("VstChain", ChainText(ParseChain(k.GetValue("VstChain") as string).Where(x => x != slot)), RegistryValueKind.String);
+            BumpSlotSeq(k, slot, "VstReloadSeq");
+            // 1.7.3.34 and earlier read the old names, so the old single-plugin values go too when slot 1 is cleared.
+            if (slot == 0 && Chain().Length == 0) k.SetValue("VstHostOn", 0, RegistryValueKind.DWord);
+        });
+        try
+        {
+            string n = SafeFileName(name) ?? "";
+            bool used = false;
+            for (int i = 0; i < 4; i++) if (i != slot && string.Equals(SafeFileName(SlotPlugin(i)) ?? "", n, StringComparison.OrdinalIgnoreCase)) used = true;
+            string p = n.Length > 0 ? Path.Combine(PluginDir, n) : "";
+            if (!used && p.Length > 0 && File.Exists(p)) File.Delete(p);
+        }
+        catch { /* in use: it is deleted by Remove again */ }
+        try
+        {
+            File.Delete(Path.Combine(DataDir, "vst-info-" + (slot + 1) + ".txt"));
+            // 1.7.3.39: slot 1's host still writes the old unsuffixed crash marker, so both names are cleared.
+            File.Delete(Path.Combine(DataDir, "vst-crash-" + (slot + 1) + ".txt"));
+            if (slot == 0) { File.Delete(InfoPath); File.Delete(CrashPath); }
+        }
+        catch { }
+        return err;
+    }
+
+    /// <summary>The chain's own latency: the sum of every slot's reported delay, in milliseconds at the given rate.</summary>
+    public static double ChainLatencyMs(int rate, out int[] perSlot)
+    {
+        perSlot = new int[4];
+        int total = 0;
+        if (rate <= 0) rate = 48000;
+        foreach (int slot in Chain())
+        {
+            if (!SlotOn(slot)) continue;   // 1.7.3.39: a switched-off plugin is not in the path, so it is not in the latency
+            var info = ReadInfo(slot);
+            int d = info?.Delay ?? 0;
+            perSlot[slot] = d;
+            total += d;
+        }
+        return total * 1000.0 / rate;
+    }
+
+    /// <summary>Saves ONE changed parameter (merged into what is already saved).</summary>
+    public static string? SetParam(int index, double value)
+    {
+        return Write(k =>
+        {
+            string merged = MergeParamsText(k.GetValue("VstParams") as string, new[] { (index, value) });
+            k.SetValue("VstParams", merged, RegistryValueKind.String); k.SetValue("VstParamSeq", NextSeq(k, "VstParamSeq"), RegistryValueKind.DWord);
+        });
+    }
+
+    /// <summary>The values saved in the registry (what the host applies each time it starts). Empty when nothing is saved.</summary>
+    public static SortedDictionary<int, double> SavedParams()
+    {
+        try { using var k = Registry.LocalMachine.OpenSubKey(OwnApo.ParamsPath); return ParseParamsText(k?.GetValue("VstParams") as string); } catch { return new SortedDictionary<int, double>(); }
+    }
+
+    public static string? SetState(string chunkBase64, IEnumerable<(int index, double value)> values)
+    {
+        string text = ParamsText(values);
+        return Write(k =>
+        {
+            if (chunkBase64.Length > 0) { k.SetValue("VstChunk", chunkBase64, RegistryValueKind.String); k.SetValue("VstChunkSeq", NextSeq(k, "VstChunkSeq"), RegistryValueKind.DWord); }
+            if (text.Length > 0) { k.SetValue("VstParams", text, RegistryValueKind.String); k.SetValue("VstParamSeq", NextSeq(k, "VstParamSeq"), RegistryValueKind.DWord); }
+        });
+    }
+
+    public static string? Refresh() => Write(k => k.SetValue("VstRefreshSeq", NextSeq(k, "VstRefreshSeq"), RegistryValueKind.DWord));
+
+    public static string? TryAgain()
+    {
+        try { File.Delete(CrashPath); } catch { }
+        return Write(k => k.SetValue("VstReloadSeq", NextSeq(k, "VstReloadSeq"), RegistryValueKind.DWord));
+    }
+
+    /// <summary>Copies the plugin file the user picked into the plugin folder the audio service can read, and tells the host to load it.</summary>
+    public static string? Import(string sourcePath)
+    {
+        try
+        {
+            var fi = new FileInfo(sourcePath);
+            if (!fi.Exists) return "That file was not found.";
+            if (fi.Length > MaxPluginBytes) return "That file is larger than 60 MB. It is not a normal VST plugin.";
+            byte[] head = new byte[1024];
+            using (var fs = fi.OpenRead()) { int n = fs.Read(head, 0, head.Length); Array.Resize(ref head, n); }
+            string? bad = CheckPlugin64(head);
+            if (bad != null) return bad;
+            string? name = SafeFileName(fi.Name);
+            if (name == null) return "The file name is not usable. Rename it to something like loudmax64.dll and try again.";
+            if (!Directory.Exists(DataDir)) return "Install the own mic filter first (Alt+J). The plugin folder is made by it.";
+            Directory.CreateDirectory(PluginDir);
+            string dest = Path.Combine(PluginDir, name);
+            File.Copy(fi.FullName, dest, overwrite: true);
+            try { File.Delete(CrashPath); } catch { }
+            return Write(k =>
+            {
+                bool keep = KeepSettingsOnImport(k.GetValue("VstPlugin") as string, name);   // 1.7.0.2: same file name keeps the saved values
+                k.SetValue("VstPlugin", name, RegistryValueKind.String);
+                if (!keep) { k.DeleteValue("VstParams", false); k.DeleteValue("VstChunk", false); }
+                k.SetValue("VstReloadSeq", NextSeq(k, "VstReloadSeq"), RegistryValueKind.DWord);
+            });
+        }
+        catch (UnauthorizedAccessException) { return "Windows would not let SoundSetup copy the plugin into C:\\ProgramData\\MicTune\\plugins. Run Install own mic filter (Alt+J) again, then retry. If the plugin is in use right now, set VST off, wait a few seconds and retry."; }
+        catch (IOException ex) { return "Could not copy the plugin (" + ex.Message + "). If it is in use, set VST off, wait a few seconds and retry."; }
+    }
+
+    public static string? RemovePlugin()
+    {
+        string file = PluginFile();
+        string? err = Write(k => { k.DeleteValue("VstPlugin", false); k.DeleteValue("VstParams", false); k.DeleteValue("VstChunk", false); k.SetValue("VstHostOn", 0, RegistryValueKind.DWord); k.SetValue("VstReloadSeq", NextSeq(k, "VstReloadSeq"), RegistryValueKind.DWord); });
+        try { string n = SafeFileName(file) ?? ""; if (n.Length > 0) { string p = Path.Combine(PluginDir, n); if (File.Exists(p)) File.Delete(p); } } catch { /* in use: it is deleted later by Remove again */ }
+        try { File.Delete(CrashPath); File.Delete(InfoPath); } catch { }
+        return err;
+    }
+}

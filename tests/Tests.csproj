@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><NoWarn>CA1416;NU1510</NoWarn></PropertyGroup>
+  <ItemGroup><Compile Include="../src/MonoMixer.cs;../src/Settings.cs;../src/ApoSetup.cs;../src/AudioThread.cs;../src/VolumeThread.cs;../src/MicAnalyzer.cs;../src/Enhance.cs;../src/VoiceClean.cs;../src/OwnApo.cs;../src/Updater.cs;../src/Vst.cs;../src/Hotkeys.cs;../src/Startup.cs;../src/AboutInfo.cs;../src/VolumeKeys.cs;../src/VolumeRepeat.cs;../src/VolumeCue.cs;../src/Notify.cs;../src/DeviceCue.cs;../src/HotkeyActions.cs;../src/MuteChoice.cs;../src/Feedback.cs" /></ItemGroup>
+  <ItemGroup><PackageReference Include="System.Security.AccessControl" Version="6.0.1" /></ItemGroup>
+</Project>

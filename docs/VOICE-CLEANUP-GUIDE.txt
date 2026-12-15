@@ -1,4 +1,4 @@
-MicTune 1.6.2 - VOICE CLEAN-UP (to make the microphone sound better)
+SoundSetup 1.6.2 - VOICE CLEAN-UP (to make the microphone sound better)
 ===================================================================
 
 (This guide was in Tagalog until 1.7.0.5. It is English now, same content.)
@@ -9,12 +9,12 @@ reduction (hiss and room noise), a noise gate (when nobody is speaking) and
 a limiter at the end so the sound does not clip.
 
 HOW TO INSTALL
-1. Run MicTune-1.6.2-Setup.exe. It replaces the old MicTune and keeps your
+1. Run MicTune-1.6.2-Setup.exe. It replaces the old SoundSetup and keeps your
    earlier settings. It is unsigned, so a SmartScreen warning is normal
    ("More info", then "Run anyway").
 2. For Voice clean-up to work with the Virtual cable method you need:
    - Install VB-CABLE (vb-audio.com/Cable) and restart the PC.
-   - In MicTune, Alt+H (Method): choose Virtual cable.
+   - In SoundSetup, Alt+H (Method): choose Virtual cable.
    - Alt+C (Cable): choose "CABLE Input".
    - In Discord, OBS or another app, choose the "CABLE Output" microphone.
    The Equalizer APO plugin does not have this.
@@ -23,7 +23,7 @@ HOW TO USE
   Alt+L  Voice clean-up preset: Off, Light, Voice (try this first), Strong noise
   Alt+Z  All values (high-pass, noise reduction, gate, de-click, limiter)
 You hear the change right away. The full list of shortcut keys is in
-SHORTCUT-KEYS.txt.
+SHORTCUT-KEYS.txt (same docs folder).
 
 If something goes wrong inside the clean-up, the app turns it off by itself,
 the normal sound continues, and the Status text says so.

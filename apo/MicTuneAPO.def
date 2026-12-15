@@ -1,0 +1,6 @@
+LIBRARY MicTuneAPO
+EXPORTS
+    DllGetClassObject
+    DllCanUnloadNow
+    DllRegisterServer
+    DllUnregisterServer

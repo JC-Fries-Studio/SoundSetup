@@ -1,0 +1,4 @@
+LIBRARY MicTuneDynamics
+EXPORTS
+    VSTPluginMain
+    main=VSTPluginMain

@@ -1,0 +1,26 @@
+SoundSetup 1.7.3.23 - NOTICE
+
+1. SoundSetup microphone filter (MicTuneAPO.dll)
+MicTuneAPO.dll is SoundSetup's own audio processing object for the Windows audio engine, written for SoundSetup by JC Fries Studio, 2026. It is written against Microsoft's audio processing object documentation and samples: the IAudioProcessingObject, IAudioProcessingObjectRT, IAudioProcessingObjectConfiguration and IAudioSystemEffects2 interfaces, and the COM aggregation rules an audio processing object is created under. It contains no code from another audio processing object project.
+The sound it applies is SoundSetup's own code too: plugin/mm_chain.h (equalizer, s-boost, compressor, safety limiter), plugin/mm_voice.h (voice clean-up) and apo/mm_apo_glue.h, the same code the app and the C tests run.
+The registry values SoundSetup reads and writes in order to attach the filter to a microphone (the FxProperties slot value name, the pre-mix and post-mix effect GUIDs, DisableProtectedAudioDG) describe how Windows attaches an audio processing object. They are facts about Windows, not code; SoundSetup needs them to register the filter and to refuse a microphone that another audio effect program is attached to.
+SoundSetup's own licence is in LICENSE and COPYING.txt.
+
+2. Microsoft Windows SDK headers
+MicTuneAPO.dll is compiled against audioenginebaseapo.h, AudioAPOTypes.h and audiomediatype.h from the Microsoft.Windows.SDK.CPP NuGet package. They are not part of the source. See apo/build-apo.sh.
+
+3. NAudio (MIT)
+SoundSetup.exe uses NAudio, Copyright 2020 Mark Heath, MIT License. The notice is in LICENSES.txt.
+
+4. Zig
+The DLL is built with the Zig toolchain (zig c++, target x86_64-windows-gnu). It links only against Windows system libraries (ole32, advapi32, KERNEL32 and the Universal CRT). No mingw runtime is copied into the DLL package.
+
+5. Microsoft .NET runtime and Windows Forms (MIT)
+From 1.6.0 SoundSetup.exe is a self-contained build: it contains the Microsoft .NET 10 runtime and Windows Forms libraries, which are MIT licensed (Copyright (c) .NET Foundation and Contributors / Microsoft). See LICENSES.txt.
+
+6. NVDA controller client (LGPL 2.1)
+From 1.7.1.0, nvdaControllerClient.dll (64-bit, version 2026.3.2 from https://download.nvaccess.org/releases/2026.3.2/nvda_2026.3.2_controllerClient.zip) is shipped next to SoundSetup.exe. It is copyright NV Access Limited and contributors and is licensed under the GNU Lesser General Public License 2.1 (NVDA-CONTROLLER-CLIENT-LICENSE.txt). SoundSetup loads it at run time only to say "Mic muted" or "Mic on" through NVDA. It is not modified, not linked into SoundSetup.exe, and can be replaced by any other build of the same DLL.
+Where the source of that DLL is: the NVDA source at tag release-2026.3.2, https://github.com/nvaccess/nvda/tree/release-2026.3.2 , which builds the DLL from its nvdaHelper/client folder. A copy of that source is attached to the release as nvda-release-2026.3.2-source.tar.gz.
+
+7. SoundSetup as a whole
+SoundSetup is free to download and use, but it is not open source. It is licensed under the SoundSetup License in LICENSE and COPYING.txt. The parts listed above keep their own licences and notices, and those notices stay with SoundSetup.

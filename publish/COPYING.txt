@@ -1,0 +1,44 @@
+SoundSetup License
+Copyright (c) 2026 JC Fries Studio. All rights reserved.
+
+SoundSetup is a Windows app for microphones: it turns a stereo microphone into one clear channel, adds an
+equalizer and a compressor, and can run its own filter inside Windows. You may download it and use it for
+free. It is not open source, and this page is the whole of the permission you get.
+
+1. Using SoundSetup
+Install SoundSetup on any computer you own or use, as many as you like, and use it as much as you like, for
+your own recordings and streams. That permission is for using the app, not for passing it on to anyone
+else.
+
+2. What the permission does not cover
+a. Charging for it. You may not sell, rent, lease or otherwise charge anyone for SoundSetup, and you may not
+   put it inside anything you sell.
+b. Passing it on. You may not give, share, upload, publish or redistribute SoundSetup or any part of it,
+   including its filter DLL. Anyone who wants SoundSetup downloads it from the official page.
+c. Changing it. You may not change, translate or patch SoundSetup, and you may not make a modified version of
+   it or share one.
+d. Looking inside. You may not reverse engineer, decompile or disassemble SoundSetup, or try to recover its
+   source code, except where the law gives you that right whatever this licence says.
+e. Taking the notices off. You may not remove or hide this licence, the copyright line, or the LICENSES.txt
+   and NOTICE.txt files that come with SoundSetup.
+f. The names. SoundSetup, Mono Mic, JC Fries Studio and their logos stay JC Fries Studio's. You may not use
+   them in a way that suggests you made SoundSetup or that JC Fries Studio approves of you.
+
+3. Code inside SoundSetup that belongs to other people
+SoundSetup ships NAudio (MIT), parts of the Microsoft .NET runtime and Windows Forms (MIT), and the NVDA
+controller client (LGPL 2.1), which sits as a separate DLL next to SoundSetup.exe. Those licences are printed
+in full in LICENSES.txt and they stay in force. Nothing here takes away a right their authors give you, and
+where their licence and this one disagree about their code, theirs wins.
+
+4. Newer versions
+SoundSetup can check for and install a newer version from its official release page. A newer version may come
+with a different licence, and that one applies from then on.
+
+5. No warranty
+SoundSetup comes as it is. As far as the law allows, JC Fries Studio gives no warranty of any kind and is not
+liable for any loss or damage that comes from using SoundSetup or from being unable to use it, including lost
+or damaged audio, recordings, settings or files. Keep your own copy of anything you cannot afford to lose.
+
+6. When the permission ends
+If you break these terms, your permission to use SoundSetup ends and you must stop using it and delete it.
+Section 3, section 5 and this section stay in force after that.

@@ -1,0 +1,8 @@
+Windows Registry Editor Version 5.00
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\JCFriesStudio\MicTune\Sound]
+"SBoostOn"=dword:00000001
+"SBoost"=dword:000186dc
+"SBoostFreq"=dword:00001770
+"SBoostSens"=dword:000185ec
+"SBoostRelease"=dword:00000023

@@ -1,0 +1,310 @@
+# SoundSetup diagnose (1.7.3.25, EXPERIMENTAL, untested on real Windows when written). READ ONLY: it changes nothing.
+# It writes one text file on your Desktop that shows how the SoundSetup microphone filter is installed and whether Windows used it.
+$ErrorActionPreference = 'Continue'
+$clsid = '{A3F1C2E4-7B5D-4A96-8E2C-1D0F9B8A7C65}'
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$desk = [Environment]::GetFolderPath('Desktop')
+if (-not $desk -or -not (Test-Path $desk)) { $desk = $env:USERPROFILE }
+$out = Join-Path $desk 'SoundSetup-diagnose.txt'
+$script:lines = New-Object System.Collections.Generic.List[string]
+function Say([string]$t) { $script:lines.Add($t) }
+function Sec([string]$t) { Say ''; Say ('==== ' + $t + ' ====') }
+function Try-Do([string]$name, [scriptblock]$b) {
+    try { & $b } catch { Say ('(could not read ' + $name + ': ' + $_.Exception.Message + ')') }
+}
+function RegVals([string]$path) {
+    if (-not (Test-Path $path)) { Say ('MISSING: ' + $path); return }
+    Say ('KEY: ' + $path)
+    $k = Get-Item $path
+    foreach ($n in $k.GetValueNames()) {
+        $v = $k.GetValue($n); $kind = $k.GetValueKind($n)
+        if ($v -is [array]) { $v = ($v -join ' ; ') }
+        if ($kind -eq 'DWord') { $v = ('{0} (0x{1:X})' -f $v, [int]$v) }
+        $nm = $n; if ($nm -eq '') { $nm = '(Default)' }
+        Say ('   ' + $nm + ' [' + $kind + '] = ' + $v)
+    }
+}
+
+Say ('SoundSetup diagnose report (read only). Made: ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
+Say ('Run from folder: ' + $here)
+$inPF = ($here -like "$env:ProgramFiles*") -or ($here -like "${env:ProgramFiles(x86)}*")
+
+Sec 'Windows'
+Try-Do 'Windows' {
+    $os = Get-CimInstance Win32_OperatingSystem
+    Say ($os.Caption + ' build ' + $os.BuildNumber + ' ' + $os.OSArchitecture + ', last start ' + $os.LastBootUpTime)
+    $hv = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity' -ErrorAction SilentlyContinue
+    if ($hv) { Say ('Memory integrity (Core isolation) Enabled = ' + $hv.Enabled + '  (1 means on; Windows may then refuse unsigned drivers and some audio code)') } else { Say 'Memory integrity setting: not found' }
+    Say ('PowerShell is 64-bit: ' + [Environment]::Is64BitProcess)
+}
+
+Sec 'Install state (SoundSetup settings key)'
+$mt = 'HKLM:\SOFTWARE\JCFriesStudio\MicTune'
+Try-Do 'SoundSetup key' { RegVals $mt }
+$ep = $null
+Try-Do 'endpoint' { $script:ep = (Get-ItemProperty $mt -ErrorAction SilentlyContinue).OwnApoEndpoint }
+if ($ep) { $epB = '{' + $ep.Trim('{','}') + '}'; Say ('The filter was installed on microphone endpoint: ' + $epB) } else { $epB = $null; Say 'NO install marker (OwnApoEndpoint): the SoundSetup filter is NOT installed right now.' }
+
+Sec 'Settings the filter reads (OwnApo) and what it wrote back (Live...)'
+Try-Do 'OwnApo' { RegVals ($mt + '\OwnApo') }
+Try-Do 'mono hint' {
+    $oa = Get-ItemProperty ($mt + '\OwnApo') -ErrorAction SilentlyContinue
+    if ($oa -and $oa.MonoOn -eq 1) {
+        $wl = $oa.MonoWeightLeftX1000; $wr = $oa.MonoWeightRightX1000
+        if ($oa.LiveMono -eq 2) { Say ("MONO: active on a stream with 2 or more channels. Weights left " + $wl + ", right " + $wr + " (x1000). 1000/0 copies the left channel to both sides.") }
+        elseif ($oa.LiveMono -eq 1) { Say ("MONO: ON, but the open stream has ONE channel (LiveLockChannels " + $oa.LiveLockChannels + "). Nothing to mix: a one-channel stream is mono already. If sound still comes from one side only, the stereo split happens in the app or on another microphone, not in this filter.") }
+        else { Say 'MONO: ON, but the filter has not seen a stream since this was read (no LiveMono). Open the app that uses the microphone, speak, and run diagnose again.' }
+    }
+}
+
+Sec 'Stages the filter is running (1.7.3.29)'
+Try-Do 'stage mask' {
+    $oa = Get-ItemProperty ($mt + '\OwnApo') -ErrorAction SilentlyContinue
+    if (-not $oa) { Say 'No OwnApo key yet: the filter has not read any settings on this computer.' }
+    else {
+        $st = $oa.Stages
+        if ($null -eq $st) { Say 'There is no Stages value in the filter settings, so the filter runs every stage: mono, voice clean-up, and the equalizer with the S-boost and compressor.' }
+        elseif (($st -band 7) -eq 7) { Say ('Stages ' + $st + ': mono, voice clean-up and the equalizer with the S-boost and compressor are all allowed. This is what SoundSetup writes.') }
+        else {
+            $off = ''
+            if (($st -band 1) -eq 0) { $off = $off + 'MONO is switched off. ' }
+            if (($st -band 2) -eq 0) { $off = $off + 'The voice clean-up is switched off. ' }
+            if (($st -band 4) -eq 0) { $off = $off + 'The equalizer, S-boost and compressor are switched off. ' }
+            Say ('MISMATCH: Stages ' + $st + ' switches part of the filter off, while the window shows everything on. ' + $off + 'SoundSetup writes Stages 7 with every change, so a wrong value here means the filter is reading a different key, or something else wrote to this one.')
+        }
+    }
+}
+
+Sec 'Mains hum removal (1.7.3.25)'
+Try-Do 'hum canceler' {
+    $oa = Get-ItemProperty ($mt + '\OwnApo') -ErrorAction SilentlyContinue
+    if (-not $oa) { Say 'No OwnApo key yet: the filter has not read any settings on this computer.' }
+    elseif ($oa.HumOn -ne 1) { Say ('Hum removal is OFF in SoundSetup (HumOn ' + $oa.HumOn + '), so there is nothing for the filter to do. Choose On, 60 Hz in the main window if the hum is there.') }
+    else {
+        Say ('SoundSetup has hum removal ON at ' + $oa.HumBase + ' Hz, and wrote it to the filter settings key.')
+        if ($null -eq $oa.LiveHumOn) { Say 'The filter has not run since then (no LiveHumOn). Open the app that uses the microphone, speak for a few seconds, and run diagnose again.' }
+        elseif ($oa.LiveHumOn -ne 1) { Say ('MISMATCH: the filter read hum removal as OFF (LiveHumOn ' + $oa.LiveHumOn + ') while SoundSetup has it on. The setting did not reach the key this filter reads.') }
+        else {
+            $hcSt = $oa.LiveHumCancelState
+            $hcAtt = 0; $hcF = 0
+            if ($null -ne $oa.LiveHumCancelAttenDbX10) { $hcAtt = [math]::Round($oa.LiveHumCancelAttenDbX10 / 10.0, 1) }
+            if ($null -ne $oa.LiveHumCancelF0X100) { $hcF = [math]::Round($oa.LiveHumCancelF0X100 / 100.0, 2) }
+            $hcN = $oa.LiveHumCancelHarmonics
+            $hcWord = 'unknown state'
+            if ($hcSt -eq 2) { $hcWord = 'locked on' } elseif ($hcSt -eq 1) { $hcWord = 'running, not locked on yet' } elseif ($hcSt -eq 0) { $hcWord = 'nothing heard yet' }
+            Say ('The canceler reports LiveHumCancelState ' + $hcSt + ' (' + $hcWord + ') with ' + $hcAtt + ' dB taken out, on ' + $hcN + ' harmonics of ' + $hcF + ' Hz.')
+            if ($hcSt -eq 2) { Say ('The canceler is LOCKED ON: about ' + $hcAtt + ' dB of hum taken out, on ' + $hcN + ' harmonics of ' + $hcF + ' Hz. If the hum is still audible, it is coming from somewhere this filter does not process, or it is not locked to the mains.') }
+            elseif ($hcSt -eq 1) { Say ('The canceler is running but has NOT locked on yet: about ' + $hcAtt + ' dB taken out so far, ' + $hcN + ' harmonics of ' + $hcF + ' Hz. Speak for a few seconds and run diagnose again; if it stays near 0 dB, no sound is reaching this filter. A reading of 0 dB is normal and not a fault: the meter needs about a third of a second of hum before it can show anything, so it reads 0 right after the stream starts, right after a settings change, and whenever the microphone is silent at that moment. Run diagnose again while the microphone is in use and the hum can be heard.') }
+            else { Say 'The canceler is ON in the filter but has not processed any sound yet (LiveHumCancelState 0). Open the app that uses the microphone, speak for a few seconds, and run diagnose again.' }
+            if ($null -ne $oa.LiveHumCancelHarmonics -and $oa.LiveHumCancelHarmonics -eq 0) { Say 'It is set to 0 harmonics, which should not happen: the filter is off inside even though the setting says on.' }
+        }
+    }
+}
+
+Sec 'Installed microphones and the active one (1.5.8)'
+Try-Do 'installed set' {
+    $eps = (Get-ItemProperty $mt -ErrorAction SilentlyContinue).OwnApoEndpoint
+    if ($eps) { Say ('The filter is installed on these microphone endpoints (comma separated): ' + $eps) }
+    $act = (Get-ItemProperty ($mt + '\OwnApo') -ErrorAction SilentlyContinue).ActiveEndpoint
+    if ($act) { Say ('The ACTIVE microphone is: ' + $act + ' (only this one is processed; the others pass sound through unchanged)') } else { Say 'No ActiveEndpoint value: every installed microphone is processed (1.5.7 behavior).' }
+    $dev = Get-Item ($mt + '\OwnApo\Devices') -ErrorAction SilentlyContinue
+    if ($dev) { foreach ($sub in Get-ChildItem ($mt + '\OwnApo\Devices')) { Say ('Per-microphone settings profile: ' + $sub.PSChildName) } } else { Say 'No per-microphone settings profiles yet (they are written when a microphone is chosen and a setting changes).' }
+}
+Sec 'Microphones on this computer (the filter is on the one marked)'
+$cap = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture'
+Try-Do 'microphones' {
+    foreach ($d in Get-ChildItem $cap -ErrorAction SilentlyContinue) {
+        $st = (Get-ItemProperty $d.PSPath -ErrorAction SilentlyContinue).DeviceState
+        $pr = Get-ItemProperty ($d.PSPath + '\Properties') -ErrorAction SilentlyContinue
+        $name = $pr.'{a45c254e-df1c-4efd-8020-67d146a850e0},2'; $name2 = $pr.'{b3f8fa53-0004-438e-9003-51a46e139bfc},6'
+        $fx = Get-ItemProperty ($d.PSPath + '\FxProperties') -ErrorAction SilentlyContinue
+        $mine = $false; $eapo = $false
+        if ($fx) { foreach ($p in $fx.PSObject.Properties) { if ($p.Value -is [string]) { if ($p.Value -like "*$clsid*") { $mine = $true }; if ($p.Value -like '*EACD2258-FCAC-4FF4-B36D-419E924A6D79*' -or $p.Value -like '*EC1CC9CE-FAED-4822-828A-82A81A6F018F*') { $eapo = $true } } } }
+        $stText = switch ($st) { 1 { 'ACTIVE' } 2 { 'disabled' } 4 { 'not present' } 8 { 'unplugged' } default { 'state ' + $st } }
+        $mark = ''; if ($mine) { $mark += '   <== SoundSetup filter is attached here' }; if ($eapo) { $mark += '   (Equalizer APO is attached here)' }
+        Say ($d.PSChildName + '  ' + $stText + '  ' + $name + ' / ' + $name2 + $mark)
+    }
+}
+if ($epB) { Say ''; Say ('The install used this endpoint: ' + $epB + '. Compare it with the ACTIVE microphone you speak into: if the marked line is not that microphone, the filter is on the wrong one.') }
+
+Sec 'Filter properties on that microphone (FxProperties)'
+if ($epB) { Try-Do 'FxProperties' { RegVals ($cap + '\' + $epB + '\FxProperties') } } else { Say '(no install marker)' }
+
+Sec 'Filter health per microphone (1.6.2): is it still attached, is Windows bypassing it'
+Try-Do 'health' {
+    $b = Get-Date; $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+    if ($os) { Say ('Computer last started: ' + $os.LastBootUpTime + '   (now ' + $b.ToString('yyyy-MM-dd HH:mm:ss') + ')') }
+    $eps = (Get-ItemProperty $mt -ErrorAction SilentlyContinue).OwnApoEndpoint
+    if (-not $eps) { Say 'No install marker: nothing to check.' } else {
+        foreach ($g in ($eps -split ',')) {
+            $gb = '{' + $g.Trim('{','}') + '}'; $p = $cap + '\' + $gb
+            $st = (Get-ItemProperty $p -ErrorAction SilentlyContinue).DeviceState
+            $fx = Get-ItemProperty ($p + '\FxProperties') -ErrorAction SilentlyContinue
+            $slot = $null; if ($fx) { $slot = $fx.'{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5' }
+            $dis = $null; if ($fx) { $dis = $fx.'{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5' }
+            $att = 'NO (the SFX slot is ' + $(if ($slot) { $slot } else { 'empty or the FxProperties key is gone' }) + ')'
+            if ($slot -and $slot -like "*$clsid*") { $att = 'yes' }
+            $enh = 'not set (enhancements allowed)'; if ($dis -and $dis -ne 0) { $enh = 'SET = Windows Audio enhancements are OFF for this microphone, so Windows skips the filter' }
+            Say ($gb + '  device state ' + $st + '   filter attached: ' + $att + '   disable-enhancements: ' + $enh)
+            if ($fx) { Say ('   FxProperties values on this microphone: ' + (($fx.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { $_.Name }) -join ' | ')) }
+        }
+    }
+    $a = Get-Process audiodg -ErrorAction SilentlyContinue
+    if ($a) { Say ('audiodg.exe started: ' + $a.StartTime + '. The filter is loaded into audiodg only while an app has the microphone open; before that there is nothing to see, and that is normal.') }
+    $t = & tasklist /m MicTuneAPO.dll 2>&1; Say 'Is MicTuneAPO.dll loaded in a process right now (tasklist /m):'; $t | ForEach-Object { Say ('   ' + $_) }
+    # 1.7.3.31: the app writes its health log in its own folder now, not in the old MicTune one.
+    $hl = 'C:\ProgramData\SoundSetup\app-health.log'
+    if (Test-Path $hl) { Say ('Last 40 lines of the SoundSetup app health log (' + $hl + '), written each time SoundSetup starts:'); Get-Content $hl -Tail 40 | ForEach-Object { Say ('   ' + $_) } } else { Say 'No app health log yet (SoundSetup 1.6.2 writes it at start).' }
+    Say 'Sound drivers (name, version, date): a driver update after which the filter vanished points at the driver rewriting its settings.'
+    Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue | Where-Object { $_.DeviceClass -eq 'MEDIA' } | ForEach-Object { Say ('   ' + $_.DeviceName + ' | ' + $_.DriverVersion + ' | ' + $_.DriverDate + ' | ' + $_.Manufacturer) }
+    Say 'Recent driver installs in Windows Update / setup (last 10 that mention audio or sound):'
+    $wu = Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-WindowsUpdateClient'} -MaxEvents 80 -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'audio|sound|Realtek' } | Select-Object -First 10
+    foreach ($e in $wu) { $m = ($e.Message -replace '\s+', ' '); if ($m.Length -gt 200) { $m = $m.Substring(0, 200) }; Say ('   ' + $e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss') + ' ' + $m) }
+}
+
+Sec 'VST host (1.7.0.5, experimental)'
+Try-Do 'vst' {
+    $o = Get-ItemProperty ($mt + '\OwnApo') -ErrorAction SilentlyContinue
+    Say ('VstHostOn (1 = VST switched on in SoundSetup): ' + $o.VstHostOn + '   plugin file chosen: ' + $o.VstPlugin)
+    Say ('LiveVstState (0 off, 1 host running, 3 gave up after late blocks (a new try follows every 3 s, up to 6 tries in a row), 4 host could not start): ' + $o.LiveVstState + '   blocks sent: ' + $o.LiveVstBlocks + '   late blocks: ' + $o.LiveVstMisses)
+    $hostExe = Join-Path $here 'MicTuneVstHost.exe'; Say ('MicTuneVstHost.exe beside this script: ' + (Test-Path $hostExe))
+    $pd = 'C:\ProgramData\MicTune\plugins'; Say ('Plugin folder ' + $pd + ' exists: ' + (Test-Path $pd))
+    if (Test-Path $pd) { Get-ChildItem $pd -ErrorAction SilentlyContinue | ForEach-Object { Say ('   ' + $_.Name + '  ' + $_.Length + ' bytes  ' + $_.LastWriteTime) } }
+    $ip = 'C:\ProgramData\MicTune\vst-info.txt'
+    if (Test-Path $ip) { Say 'vst-info.txt (what the VST host reported; the chunk line is the plugin saved state and is cut short here):'; Get-Content $ip | ForEach-Object { if ($_.Length -gt 120) { $_ = $_.Substring(0, 120) + ' ...' }; Say ('   ' + $_) } } else { Say 'No vst-info.txt: the VST host never started or never loaded a plugin.' }
+    $cp = 'C:\ProgramData\MicTune\vst-crash.txt'; if (Test-Path $cp) { Say ('CRASH MARKER (plugin|count; 2 means blocked): ' + (Get-Content $cp -Raw)) }
+    $hl = 'C:\ProgramData\MicTune\vst-host.log'
+    if (Test-Path $hl) { Say 'Last 40 lines of vst-host.log:'; Get-Content $hl -Tail 40 | ForEach-Object { Say ('   ' + $_) } } else { Say 'No vst-host.log.' }
+    if (Test-Path $hl) { $pl = @(Get-Content $hl -Tail 400 | Where-Object { $_ -match 'saved parameter|no saved parameters' } | Select-Object -Last 20); if ($pl.Count -gt 0) { Say 'Saved-parameter lines of vst-host.log (what was applied when the host started or when a value changed, and what the plugin read back):'; $pl | ForEach-Object { Say ('   ' + $_) } } else { Say 'No saved-parameter lines in vst-host.log yet.' } }
+    $o2 = Get-ItemProperty ($mt + '\OwnApo') -ErrorAction SilentlyContinue; Say ('Saved parameter values (registry VstParams, what SoundSetup keeps): ' + $o2.VstParams + '   change counter VstParamSeq: ' + $o2.VstParamSeq)
+    if (Test-Path $hl) { $cl = @(Get-Content $hl | Where-Object { $_ -match 'CRASH' } | Select-Object -Last 20); if ($cl.Count -gt 0) { Say 'CRASH lines of vst-host.log (they say which step the host was in; this block is separate so other lines never push it out):'; $cl | ForEach-Object { Say ('   ' + $_) } } else { Say 'No CRASH lines in vst-host.log.' } }
+    $t = & tasklist /fi 'imagename eq MicTuneVstHost.exe' 2>&1; Say 'Is MicTuneVstHost.exe running now:'; $t | ForEach-Object { Say ('   ' + $_) }
+}
+
+Sec 'COM registration of the SoundSetup filter'
+$reg = $null
+Try-Do 'CLSID' {
+    $k = 'HKLM:\SOFTWARE\Classes\CLSID\' + $clsid + '\InprocServer32'
+    RegVals ($k)
+    $script:reg = (Get-ItemProperty $k -ErrorAction SilentlyContinue).'(default)'
+    if (-not $script:reg) { $script:reg = (Get-Item $k -ErrorAction SilentlyContinue).GetValue('') }
+}
+Try-Do 'APO key' { RegVals ('HKLM:\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\' + $clsid) }
+Try-Do 'audio key' {
+    $v = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio' -ErrorAction SilentlyContinue).DisableProtectedAudioDG
+    if ($v -eq $null) { Say 'DisableProtectedAudioDG: NOT SET (Windows may refuse an unsigned filter)' } else { Say ('DisableProtectedAudioDG = ' + $v + '  (1 is what SoundSetup sets)') }
+}
+
+Sec 'The filter file (MicTuneAPO.dll)'
+Try-Do 'dll' {
+    Say ('Registered path: ' + $reg)
+    $p = $reg; if (-not $p) { $p = Join-Path $here 'MicTuneAPO.dll' }
+    if (Test-Path $p) {
+        $f = Get-Item $p; Say ('File exists: ' + $f.FullName + ', ' + $f.Length + ' bytes, changed ' + $f.LastWriteTime)
+        $isPF = ($f.FullName -like "$env:ProgramFiles*") -or ($f.FullName -like "${env:ProgramFiles(x86)}*")
+        Say ('Inside Program Files: ' + $isPF + '  (outside Program Files, the Windows audio account may not be allowed to read it)')
+        $sig = Get-AuthenticodeSignature $p; Say ('Digital signature: ' + $sig.Status + '  (NotSigned is expected)')
+        Say 'Who may read it (icacls):'; (& icacls $f.FullName) | ForEach-Object { Say ('   ' + $_) }
+        Say 'Who may read its folder (icacls):'; (& icacls $f.DirectoryName) | ForEach-Object { Say ('   ' + $_) }
+    } else { Say ('FILE NOT FOUND: ' + $p) }
+}
+
+Sec 'Did Windows load it? (log written by the filter itself)'
+$log = 'C:\ProgramData\MicTune\apo-load.log'
+Try-Do 'log' {
+    if (Test-Path $log) { Say ('Log file: ' + $log); Say 'Interface questions and answers (a=0x00000000 means yes; a=0x80004002 means NO, E_NOINTERFACE) and every step the filter reached:'; $all = Get-Content $log -Tail 400
+        $all | Where-Object { $_ -match 'QueryInterface|CreateInstance|DllGetClassObject|GetRegistrationProperties|Initialize|FormatSupported|format check|accepted|suggested|opposite|LockForProcess|first block|LockServer|Unlock|refused|CRASH|object created|object destroyed|GetInputChannelCount' } | Select-Object -Last 120 | ForEach-Object { Say ('   ' + $_) }
+        Say ''; Say 'Last 40 lines of the log (newest at the bottom):'; $all | Select-Object -Last 40 | ForEach-Object { Say ('   ' + $_) } }
+    else { Say 'NO LOG FILE. Either Windows never loaded the filter, or the audio service was not allowed to write the log (the folder C:\ProgramData\MicTune is made by Install).'; Say ('Folder exists: ' + (Test-Path 'C:\ProgramData\MicTune')) }
+}
+
+Sec 'Windows audio service'
+Try-Do 'services' {
+    Get-Service Audiosrv, AudioEndpointBuilder | ForEach-Object { Say ($_.Name + ': ' + $_.Status) }
+    $a = Get-Process audiodg -ErrorAction SilentlyContinue; if ($a) { Say ('audiodg.exe started: ' + $a.StartTime) } else { Say 'audiodg.exe is not running' }
+    $t = & tasklist /m MicTuneAPO.dll 2>&1; Say 'Programs that have MicTuneAPO.dll loaded (tasklist /m):'; $t | ForEach-Object { Say ('   ' + $_) }
+}
+
+Sec 'Windows audio events (last 40, System log)'
+Try-Do 'events' {
+    $ev = Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Audio','AudioSrv','Microsoft-Windows-Kernel-PnP','audiodg'} -MaxEvents 40 -ErrorAction SilentlyContinue
+    if (-not $ev) { Say '(no events found, or this needs Run as administrator)' }
+    foreach ($e in $ev) { $m = ($e.Message -replace '\s+', ' '); if ($m.Length -gt 220) { $m = $m.Substring(0, 220) }; Say ($e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss') + ' ' + $e.ProviderName + ' id ' + $e.Id + ' ' + $m) }
+}
+Try-Do 'crashes' {
+    $ev = Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Application Error'} -MaxEvents 30 -ErrorAction SilentlyContinue | Where-Object { $_.Message -like '*audiodg*' -or $_.Message -like '*SoundSetup*' }
+    if (-not $ev) { Say 'No audiodg or SoundSetup crash events in the Application log.' }
+    foreach ($e in $ev) { $m = ($e.Message -replace '\s+', ' '); if ($m.Length -gt 300) { $m = $m.Substring(0, 300) }; Say ($e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss') + ' CRASH ' + $m) }
+}
+
+Sec 'Windows microphone level (1.7.0.5, experimental): SoundSetup cannot repair sound that already clips before it'
+Try-Do 'input level' {
+    Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+namespace MtLvl {
+  [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  public interface IMMDeviceEnumerator { [PreserveSig] int EnumAudioEndpoints(int flow, int mask, out IMMDeviceCollection c); [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, out IMMDevice d); }
+  [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  public interface IMMDeviceCollection { [PreserveSig] int GetCount(out int n); [PreserveSig] int Item(int i, out IMMDevice d); }
+  [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  public interface IMMDevice { [PreserveSig] int Activate(ref Guid iid, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); [PreserveSig] int OpenPropertyStore(int a, out IntPtr ps); [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id); }
+  [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  public interface IAudioEndpointVolume {
+    [PreserveSig] int RegisterControlChangeNotify(IntPtr p); [PreserveSig] int UnregisterControlChangeNotify(IntPtr p); [PreserveSig] int GetChannelCount(out int n);
+    [PreserveSig] int SetMasterVolumeLevel(float f, ref Guid g); [PreserveSig] int SetMasterVolumeLevelScalar(float f, ref Guid g);
+    [PreserveSig] int GetMasterVolumeLevel(out float db); [PreserveSig] int GetMasterVolumeLevelScalar(out float s);
+    [PreserveSig] int SetChannelVolumeLevel(uint c, float f, ref Guid g); [PreserveSig] int SetChannelVolumeLevelScalar(uint c, float f, ref Guid g);
+    [PreserveSig] int GetChannelVolumeLevel(uint c, out float db); [PreserveSig] int GetChannelVolumeLevelScalar(uint c, out float s);
+    [PreserveSig] int SetMute(bool m, ref Guid g); [PreserveSig] int GetMute(out bool m);
+  }
+  public static class Reader {
+    public static string[] Read() {
+      var res = new System.Collections.Generic.List<string>();
+      var en = (IMMDeviceEnumerator)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")));
+      IMMDeviceCollection col; if (en.EnumAudioEndpoints(1, 1, out col) != 0) return new string[] { "could not list microphones" };
+      int n; col.GetCount(out n);
+      for (int i = 0; i < n; i++) {
+        IMMDevice d; col.Item(i, out d); string id; d.GetId(out id);
+        object o; Guid iid = new Guid("5CDF2C82-841E-4546-9722-0CF74078229A");
+        if (d.Activate(ref iid, 23, IntPtr.Zero, out o) != 0) { res.Add(id + " | level not readable"); continue; }
+        var v = (IAudioEndpointVolume)o; float sc, db; bool mute; v.GetMasterVolumeLevelScalar(out sc); v.GetMasterVolumeLevel(out db); v.GetMute(out mute);
+        res.Add(id + " | level " + Math.Round(sc * 100) + " percent (" + Math.Round(db, 1) + " dB) | muted: " + mute);
+      }
+      return res.ToArray();
+    }
+  }
+}
+'@
+    foreach ($l in [MtLvl.Reader]::Read()) {
+        $name = ''
+        if ($l -match '\{0\.0\.1\.00000000\}\.(\{[0-9A-Fa-f-]+\})') {
+            $k = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\' + $Matches[1] + '\Properties'
+            $pr = Get-ItemProperty $k -ErrorAction SilentlyContinue
+            if ($pr) { $name = ($pr.'{a45c254e-df1c-4efd-8020-67d146a850e0},2') + ' on ' + ($pr.'{b3f8fa53-0004-438e-9003-51a46e139bfc},6') }
+        }
+        Say ('   ' + $name + ' | ' + $l)
+    }
+    Say 'Hint: if your recording shows the loudest peaks at the very top (0 dBFS, flat tops) while SoundSetup is off, the Windows microphone level (Sound settings, Input, Properties) or a driver boost is too high. Lower it until loud speech peaks stay under about -6 dB. SoundSetup only sees sound after the driver, so it cannot repair clipping that happened before. The driver Microphone Boost (Realtek) is NOT read here: check it in Sound settings, Properties, Levels.'
+}
+
+# summary at the top
+$sum = New-Object System.Collections.Generic.List[string]
+$sum.Add('SUMMARY (one line each)')
+$sum.Add('Install marker present: ' + [bool]$epB)
+$sum.Add('Filter file exists and is registered: ' + [bool]($reg -and (Test-Path $reg)))
+$sum.Add('Windows wrote a load log: ' + (Test-Path $log))
+$sum.Add('The filter reached Initialize (Windows used it): ' + [bool]((Test-Path $log) -and (Select-String -Path $log -Pattern 'Initialize called' -Quiet)))
+$sum.Add('audiodg crash records in the log (CRASH-EXCEPTION lines): ' + [bool]((Test-Path $log) -and (Select-String -Path $log -Pattern 'CRASH-EXCEPTION' -Quiet)))
+$sum.Add('Live values from the filter present: ' + [bool](Get-ItemProperty ($mt + '\OwnApo') -ErrorAction SilentlyContinue).LiveClassObjectCount)
+$all = @(); $all += $sum; $all += ''; $all += $script:lines
+$all | Set-Content -Path $out -Encoding UTF8
+Write-Host ''
+Write-Host ('The report is saved on your Desktop as: ' + $out + ' . Send me that file.')
+
+# 1.7.3.22: which build of the microphone filter the Windows audio service actually loaded.
+try {
+  $fv = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\JCFriesStudio\MicTune\OwnApo' -Name 'FilterVersion' -ErrorAction Stop).FilterVersion
+  Write-Output "Microphone filter build loaded by Windows: $fv"
+} catch {
+  Write-Output "Microphone filter build loaded by Windows: none yet (the filter has not run since it was installed)"
+}

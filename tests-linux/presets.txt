@@ -1,0 +1,17 @@
+# SoundSetup equalizer presets: the one table the C filter test and the C# tests both read, so the window and the
+# filter cannot drift apart. One line per preset:
+#   EnumName, low cut Hz, bass dB, low-mid dB, presence dB, treble dB, preamp dB
+# 1.7.3.27: the low cut column is 0 for every preset. The voice clean-up's high-pass is the only low cut in the
+# chain; a preset must never bring one. The C test fails if any line has a low cut.
+# 1.7.3.27: the bands were tuned so each preset's measured response matches the sentence it comes with, and the
+# preamp no longer cancels the boost it belongs to (Warm and Radio voice used to come out quieter everywhere).
+Natural,0,0,0,0,0,0
+ClearVoice,0,0,-2,3,1.5,-1
+Warm,0,4,1,-1,-3,-1
+ReduceBoom,0,-3,-2,0,0,0
+LessHarsh,0,0,0,-3,-4,0
+RadioVoice,0,5,-4,5,1,-1
+Voice,0,0,-3,4,2,0
+DeepVoice,0,6,-1,1.5,1,-1
+NoisyRoom,0,-2,-2,3,1,0
+QuietTalker,0,2,0,4,1,0

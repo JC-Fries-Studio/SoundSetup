@@ -66,4 +66,10 @@ Still open, and measured rather than assumed:
   180 Hz: measured 17 dB worse at 120 Hz over a three second sentence.
 - Speech over a steady hum is still not cancelled in the half second after a burst of speech-like noise (the noise case,
   not the tone case above).
-- The C voice clean-up and its C# mirror do not agree sample for sample (quarantined, C is the reference).
+- The C voice clean-up and its C# mirror: closed, and it was never a mismatch in the code. The two agreed bit for bit
+  all along; the test that compared them ran the C side with the numbers the Voice preset carried before 1.7.3.22
+  (80 Hz high-pass, 10 dB noise reduction) while the app's preset had moved to 50 Hz and 6 dB, so it compared two
+  different settings. That is what looked like 20 samples of delay and 1.9 percent of level. The numbers now come from
+  `voice_params.txt`, which the C# side writes next to its dumps, every stage is compared on its own (high-pass,
+  de-click, noise reduction, gate), and a difference fails the build instead of being quarantined. Measured: largest
+  difference 0 at every stage and at the end of the chain.

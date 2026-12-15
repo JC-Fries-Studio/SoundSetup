@@ -1,0 +1,48 @@
+/* MicTune chain logic (1.7.3.41). The decisions the filter makes for every block, taken out of the audio callback so
+   they can be tested: how much of the block budget each slot gets, and what a submitted block turned into.
+
+   These were source-text assertions before ("the filter contains VstPollDone"), which cannot fail unless the text
+   changes. Here they are numbers, and tests-linux/chain_logic_test.c fails if any of them is wrong. */
+#ifndef MM_VST_CHAIN_H
+#define MM_VST_CHAIN_H
+
+/* 1.7.3.39: the whole chain gets the same budget one plugin used to have, in performance-counter ticks. */
+static long long mmchain_budget(long long freq, int wait_ms) {
+    if (freq <= 0) return 0;
+    if (wait_ms < 0) wait_ms = 0;
+    return freq * (long long)wait_ms / 1000;
+}
+
+/* 1.7.3.39: the deadline for the slot that has just been submitted. The budget is shared between the slots that are
+   RUNNING, not between the places the chain has: one plugin in a four-place chain gets the whole budget, and two running
+   plugins get half each, in the order they are submitted. A deadline never moves backwards and never passes the end of
+   the budget, so the sound thread can never be held past it. */
+static long long mmchain_deadline(long long t0, long long budget, int turned, int running) {
+    if (running < 1) running = 1;
+    if (turned < 1) turned = 1;
+    if (turned > running) turned = running;
+    long long end = t0 + budget * (long long)turned / (long long)running;
+    long long last = t0 + budget;
+    return end > last ? last : end;
+}
+
+/* what one submitted block came to */
+enum {
+    MMCHAIN_SKIP = 0,        /* nothing was submitted (slot closed, plugin not loaded, or the block did not fit) */
+    MMCHAIN_USED = 1,        /* the host answered for this block and the answer is in the sound */
+    MMCHAIN_MISS_LATE = 2,   /* submitted, but no answer inside the deadline: the dry sound is kept, one miss counted */
+    MMCHAIN_MISS_INFLIGHT = 3, /* refused: the host is still on the previous block. One miss counted, sound untouched */
+    MMCHAIN_RESYNC = 4,      /* answered, but the slot had missed before: the plugin's delay line is a block behind, so
+                                the slot has to be reopened before its sound can be trusted again */
+};
+
+/* q is what mmvl_submit returned: >0 submitted, 0 too big or not applicable, <0 in flight. got is what mmvl_collect
+   returned (1 used). missesBefore is the slot's consecutive-miss count before this block. */
+static int mmchain_verdict(int q, int got, unsigned missesBefore) {
+    if (q < 0) return MMCHAIN_MISS_INFLIGHT;
+    if (q == 0) return MMCHAIN_SKIP;
+    if (!got) return MMCHAIN_MISS_LATE;
+    return missesBefore > 0 ? MMCHAIN_RESYNC : MMCHAIN_USED;
+}
+
+#endif

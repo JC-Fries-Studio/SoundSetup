@@ -17,6 +17,10 @@ out/
 test-results.txt
 plugin/dyn_reference
 tests-linux/voice_test
+tests-linux/apo_glue_test
+tests-linux/vst2_test
+tests-linux/vst_link_test
+tests-linux/MicTuneTestVst.so
 
 # Editors and Windows
 .vs/

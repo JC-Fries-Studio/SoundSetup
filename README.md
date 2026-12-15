@@ -2,14 +2,14 @@
 
 SoundSetup, by JC Fries Studio, is a Windows app that turns a stereo microphone (for example a Realtek laptop microphone) into one clear mono channel, so every app hears all of your voice. It adds a voice equalizer and a compressor, and works fully with NVDA, JAWS and Narrator.
 
-SoundSetup was called MicTune before version 1.7.3.9, and Mono Mic before version 1.2.0.
+SoundSetup was called Mono Mic before version 1.2.0.
 
 ## Download
 
-Get the newest version from the [Releases page](https://github.com/JC-Fries-Studio/SoundSetup/releases):
+Get the newest version from the [Releases page](https://github.com/JC-Fries-Studio/MicTune/releases):
 
-- `MicTune-<version>-Setup.exe`: the installer. Recommended.
-- `MicTune-<version>-portable.zip`: no install.
+- `SoundSetup-<version>-Setup.exe`: the installer. Recommended.
+- `SoundSetup-<version>-portable.zip`: no install.
 
 SoundSetup is not code-signed, so Windows SmartScreen may say "Windows protected your PC". Choose More info, then Run anyway.
 
@@ -31,7 +31,7 @@ The s-boost lives in the plugin (`plugin/mm_sibilance.h`), between the equalizer
 the energy around the s band with the low band of the voice and adds the s band back, louder, only while an "s"
 stands out. A gate keeps quiet hiss from being boosted. It is on by default (6 dB at 6000 Hz, sensitivity -18 dB,
 release 35 ms) and is tuned with these DWORD values in `HKLM\SOFTWARE\JCFriesStudio\MicTune\Sound`
-(1.2.3 sets them from its Equalizer window, Alt+E, and the "Fix weak S" list in the main window; edit them by hand only for fine tuning):
+(SoundSetup 1.2.3 sets them from its Equalizer window, Alt+E, and the "Fix weak S" list in the main window; edit them by hand only for fine tuning, see `docs/SBOOST-TUNING.reg`):
 
 - `SBoostOn`: 1 on, 0 off.
 - `SBoost`: most boost in tenths of a dB plus 100000 (100060 = 6.0 dB; 0 to 12 dB).
@@ -49,30 +49,33 @@ The release is built on Linux with the .NET 10 SDK, MinGW-w64 and NSIS:
 ./build-release.sh
 ```
 
-This runs the tests, builds `MicTune.exe`, the Equalizer APO plugin and the installer, and writes the zips and the checksum file to `out/`.
+This runs the tests, builds `SoundSetup.exe`, the Equalizer APO plugin and the installer, and writes the zips and the checksum file to `out/`.
 
 See [docs/RELEASING.md](docs/RELEASING.md) for how to publish a release so that SoundSetup's auto-update finds it.
 
 ## Layout
 
-- `README.md`: this file.
-- `LICENSE`: the MicTune License. `NOTICE.txt` and `LICENSES.txt`: the third-party notices.
-- `build-release.sh`: the Linux script that builds the app, the installer and the zips.
-- `docs/`: guides (shortcut keys, voice clean-up, releasing).
-- `releases/`: release notes for every version.
+- `src/`: the app (C#, WinForms, NAudio).
+- `plugin/`: the Equalizer APO plugin (C).
+- `installer/`: the NSIS installer script.
+- `tests/`: tests for the sound processing, the Equalizer APO setup, the move from Mono Mic and the updater.
+- `publish/README.txt`: the Read me first file shipped with the app.
+- `docs/`: guides and tuning notes (shortcut keys, voice clean-up, S-boost tuning, releasing).
+- `releases/`: release notes for every version; `releases/archive/` holds the per-release commit checklists.
 
 ## Plugin DLL
 
-SoundSetup 1.7.3.0 and later do not build or ship a separate plugin DLL: the app does the voice clean-up itself, so `./build-release.sh` needs no MinGW-w64.
+`plugin/MicTuneDynamics.dll` is committed on purpose, so `./build-release.sh` works without MinGW-w64. If MinGW-w64 is installed, the script rebuilds it from `plugin/*.c`.
 
 ## License
 
-Copyright (c) 2026 JC Fries Studio. All rights reserved. See [LICENSE](LICENSE). Third-party notices: `LICENSES.txt`.
+Copyright (c) 2026 JC Fries Studio. All rights reserved. See [LICENSE](LICENSE). Third-party notices: `publish/LICENSES.txt`.
 
 Credits to JC Fries Studio.
 
 ## 1.4.0: own mic filter (experimental) and license
 
-- `apo/` holds `MicTuneAPO.cpp`, the experimental audio processing object that runs the voice clean-up inside Windows. Build it with `apo/build-apo.sh` (Zig, plus Microsoft's three APO headers, see the script).
+- `apo/` holds `MicTuneAPO.cpp`, the experimental audio processing object that runs the voice clean-up inside Windows (see `releases/RELEASE-NOTES-1.4.0.md`). Build it with `apo/build-apo.sh` (Zig, plus Microsoft's three APO headers, see the script).
 - `src/OwnApo.cs` installs and removes it. The install and the rollback have not been run on Windows.
-- License: the MicTune License (`LICENSE`, `COPYING.txt`, `NOTICE.txt`). Free to download and use; not open source: no selling, sharing, changing or reverse engineering.
+- License: the SoundSetup License (`LICENSE`, `COPYING.txt`, `NOTICE.txt`). Free to download and use; not open source: no selling, sharing, changing or reverse engineering.
+

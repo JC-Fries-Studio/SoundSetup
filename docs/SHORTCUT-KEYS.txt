@@ -1,13 +1,15 @@
-MicTune 1.7.3.4 - shortcut keys (main window; press Alt plus the letter)
+SoundSetup 1.7.3.42 - shortcut keys (main window; press Alt plus the letter)
 
-Ctrl+Alt+M   Turn mono on or off, only while a MicTune window is focused (beep: high on, low off). No longer works from other apps (1.6.2)
-Ctrl+Alt+F10 Mute or unmute the DEFAULT microphone, from any program (new in 1.7.1.0, EXPERIMENTAL; MicTune must be running, hidden in the tray is fine). Spoken: Mic muted / Mic on. Keys can be changed.
+Ctrl+Alt+M   Turn mono on or off, only while a SoundSetup window is focused (beep: high on, low off). No longer works from other apps (1.6.2)
+Ctrl+Alt+F10 Mute or unmute the microphone chosen in SoundSetup (not the Windows default one), from any program (new in 1.7.1.0, EXPERIMENTAL; SoundSetup must be running, hidden in the tray is fine). Spoken: Mic muted / Mic on. The key is changed in the Keyboard shortcuts window (Alt+0), the only place keys are set since 1.7.3.12.
+Win+F3       Louder: the volume of the app in front, 1 percent each press, from any program (new in 1.7.3.6). Hold to keep going (1.7.3.7). Spoken: "Chrome 70 percent".
+Win+F2       Quieter: the same app volume, 1 percent each press (new in 1.7.3.6). Hold to keep going (1.7.3.7).
+Ctrl+Win+F3  Louder: the main output volume, 1 percent each press, from any program (new in 1.7.3.6). Hold to keep going (1.7.3.7). Spoken: "Main volume 40 percent".
+Ctrl+Win+F2  Quieter: the main output volume, 1 percent each press (new in 1.7.3.6). Hold to keep going (1.7.3.7).
 Alt+4        Mute or unmute the microphone now (same as the hotkey)
-Alt+R        Mute hotkey: modifier keys list
-Alt+1        Mute hotkey: key list
 Alt+2        Say the mute cue through the screen reader (NVDA, then JAWS), checkbox
 Alt+3        Windows voice for the mute cue (used when no screen reader speaks it)
-Alt+W        Start MicTune with Windows, hidden in the tray (checkbox, on by default)
+Alt+W        Start SoundSetup with Windows, hidden in the tray (checkbox, on by default)
 Alt+T        Turn on mono
 Alt+M        Microphone
 Alt+D        Mode (Best quality is the clearest)
@@ -15,6 +17,7 @@ Alt+V        Volume, percent
 Alt+Q        Equalizer preset (new in 1.7.0.5: last choice is Voice, EXPERIMENTAL; Natural turns it off)
 Alt+P        Compressor preset
 Alt+F        Fix weak S (S-boost) preset
+Alt+R        Remove mains hum (Off, On 60 Hz, On 50 Hz)
 Alt+L        Voice clean-up preset (new in 1.3.0)
 Alt+Z        Customize voice clean-up: every value (new in 1.3.0)
 Alt+J        Install own mic filter, no Equalizer APO (new in 1.4.0, EXPERIMENTAL)
@@ -28,14 +31,18 @@ Alt+H        Method (Equalizer APO or Virtual cable)
 Alt+C        Cable to play into (Virtual cable method): choose CABLE Input
 Alt+5        Test the microphone
 Alt+G        Play the comparison again
-(Alt+R was for the old Equalizer APO cleanup button; it has no key since 1.6.x)
+(Alt+R was the old Equalizer APO cleanup button until 1.6.x; since 1.7.3.41 it opens Remove mains hum)
 Alt+I        Check for updates automatically
 Alt+O        Check for updates now
 Alt+U        Status
 Alt+B        About
 Alt+A        Hide to tray
 Alt+X        Exit
+Alt+0        Keyboard shortcuts: every system-wide key, what it is now, and Change to record a new one (1.7.3.6).
+             Also a button in the main window since 1.7.3.12.
+             Recording: press Ctrl, Alt, Shift or Windows plus a key, or a function key (F1 to F24) on its own.
+             A bare letter, digit, space, Tab, Enter, arrow or punctuation key is refused (1.7.3.7).
 
 Voice clean-up window (Alt+Z): Alt+P preset, Alt+H high-pass, Alt+N noise reduction, Alt+O noise gate on, Alt+T gate threshold, Alt+R gate range, Alt+D de-click, Alt+L limiter, Alt+F turn voice clean-up off, Alt+C close.
 
-VST plugin window (Alt+K): Alt+U use the VST plugin (on/off), Alt+T status, Alt+P parameters list, Alt+V value of the selected parameter, Alt+I import plugin file, Alt+R remove plugin, Alt+G try again, Alt+S save preset, Alt+L load preset, Alt+D done. Esc closes.
+VST plugin window (Alt+K), rebuilt for the chain in 1.7.3.37 and the same keys since: the slot buttons at the top choose which of the four places you are working on. Alt+C choose plugin (import a .dll), Alt+T take the plugin out of this slot, Alt+M move up, Alt+W move down, Alt+G try again (after a plugin crashed its host twice), Alt+P parameters list, Alt+V value of the selected parameter, Alt+S save preset, Alt+L load preset, Alt+D done. Esc closes.
