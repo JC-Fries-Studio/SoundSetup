@@ -3,7 +3,7 @@
 # Needs: .NET 10 SDK, Zig with the Windows SDK headers (apo/build-apo.sh), gcc, nsis (makensis), zip.
 set -e
 cd "$(dirname "$0")"
-V=1.7.3.44
+V=1.7.3.45
 export PATH="$HOME/.dotnet:$PATH"
 OUT="$(pwd)/out"
 rm -rf "$OUT" dist && mkdir -p "$OUT" dist/SoundSetup

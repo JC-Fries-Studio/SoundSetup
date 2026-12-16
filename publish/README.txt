@@ -1,4 +1,4 @@
-SoundSetup 1.7.3.44, by JC Fries Studio
+SoundSetup 1.7.3.45, by JC Fries Studio
 Read me first
 
 SoundSetup turns a stereo microphone, like a Realtek microphone, into one clear channel (mono), so other apps hear all of you. It has an equalizer and a compressor to make your voice sound better. SoundSetup was called MicTune before this version, and Mono Mic before 1.2.0. Version 1.2.0 brought automatic updates from GitHub; this version brings the SoundSetup name, and your settings come with it. Everything else works as in Mono Mic 1.1.1, with the same shortcuts.
@@ -6,7 +6,7 @@ SoundSetup turns a stereo microphone, like a Realtek microphone, into one clear 
 
 INSTALLING
 
-1. Run SoundSetup-1.7.3.44-Setup.exe.
+1. Run SoundSetup-1.7.3.45-Setup.exe.
 2. Windows SmartScreen may say "Windows protected your PC", because SoundSetup is not signed with a paid code-signing certificate. This is expected. Press Tab to "More info" and press Enter, then press Tab to "Run anyway" and press Enter. Then choose Yes when Windows asks for administrator permission.
 3. The Setup pages: Welcome, then the install folder (Program Files\SoundSetup is fine), then the parts to install:
    - SoundSetup (required).
@@ -53,6 +53,19 @@ SoundSetup checks for a newer version on its GitHub page, https://github.com/JC-
 - Check for updates (Alt+O) checks right away, and always tells you the result: you have the newest version, no internet, GitHub busy, and so on. Automatic checks stay silent when there is nothing new or something goes wrong.
 - To stop automatic checks, uncheck "Check for updates automatically" (Alt+I). Check for updates (Alt+O) still works.
 - GitHub allows about 60 checks an hour from one internet connection. If that is used up, Check for updates says when to try again.
+
+
+WHAT IS NEW IN 1.7.3.45
+
+One fix for the VST chain: a plugin that needs a little longer to answer no longer crackles.
+
+- The chain waited a fixed 1 ms for the plugin. A stereo noise suppressor such as RNNoise needs most of a millisecond per
+  block on a loaded laptop, so blocks came back late, and a late block is replaced by the unprocessed sound for that
+  block, which is heard as crackle. The wait is now up to max(1 ms, a third of a block), at most 3 ms - 3 ms instead of
+  1 ms on a 10 ms block.
+- What it costs: while a plugin is late the sound thread spins for that time, up to that limit, on one core.
+- What does not change: the latency reported to Windows, the sound, and the rule that a slot which keeps failing is given
+  up after 32 late blocks.
 
 
 WHAT IS NEW IN 1.7.3.44

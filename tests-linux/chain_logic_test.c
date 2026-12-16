@@ -12,6 +12,30 @@ int main(void) {
     long long f = 10000000;   /* 10 MHz, a common performance-counter frequency */
     Check(mmchain_budget(f, MMVL_WAIT_MS) == f / 1000, "the block budget is MMVL_WAIT_MS of a second, in counter ticks");
     Check(mmchain_budget(0, 1) == 0 && mmchain_budget(f, -5) == 0, "a nonsense frequency or a negative budget is zero, never a negative wait");
+    /* 1.7.3.44: the block budget is a third of the block period, at least 1 ms and at most 3 ms. Before, it was a fixed
+       1 ms, which a stereo RNNoise on a loaded laptop misses, and a missed block is the dry sound for that block: a click. */
+    Check(mmvl_budget_ms(480, 48000) == 3, "a 10 ms block at 48 kHz gets 3 ms, the value the chain used before 1.7.3.30");
+    Check(mmvl_budget_ms(288, 48000) == 2, "a 6 ms block gets 2 ms, still inside a third of the period");
+    Check(mmvl_budget_ms(128, 48000) == 1, "a 2.7 ms block gets the 1 ms floor, never a third of a period it does not have");
+    Check(mmvl_budget_ms(480, 96000) == 1, "5 ms at 96 kHz gets the floor too");
+    Check(mmvl_budget_ms(4096, 48000) == 3, "a very long block is still capped at 3 ms, so one slow block cannot hold the sound thread");
+    Check(mmvl_budget_ms(0, 0) == 1 && mmvl_budget_ms(480, -1) == 1 && mmvl_budget_ms(288, 0) == 1, "no rate at all gives the floor, never an assumed 48 kHz that would lengthen the wait");
+    /* 1.7.3.44: the property, not only examples. For every block size and rate the budget is 1 to 3 ms, and never more
+       than max(1 ms, a third of the period). This is the check that fails if the floor or the cap is taken out. */
+    {
+        int bad = 0; unsigned badF = 0; int badR = 0, badB = 0; double badLimit = 0;
+        for (unsigned f = 1; f <= 4096; f++)
+            for (int r = 8000; r <= 192000; r += 500) {
+                int b = mmvl_budget_ms(f, r);
+                double period = f * 1000.0 / r, limit = period / 3.0; if (limit < 1.0) limit = 1.0;
+                if (b < 1 || b > 3 || (double)b > limit + 1e-9) {
+                    if (!bad) { badF = f; badR = r; badB = b; badLimit = limit; }
+                    bad++;
+                }
+            }
+        if (bad) printf("    %d bad cases; first: %u frames at %d Hz gives %d ms, the limit is %.3f ms\n", bad, badF, badR, badB, badLimit);
+        Check(bad == 0, "1.7.3.44 property: every block size 1..4096 and every rate 8..192 kHz gives 1 to 3 ms and never more than max(1 ms, a third of the period)");
+    }
 
     /* the deadline is shared between the RUNNING slots, and never past the end of the budget */
     long long t0 = 5000, b = 1000;

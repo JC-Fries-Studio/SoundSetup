@@ -12,6 +12,33 @@
 #define MMVL_MAX_CH      8u
 #define MMVL_MAX_FLOATS  (MMVL_MAX_FRAMES * MMVL_MAX_CH)
 #define MMVL_MAX_MISSES  32u           /* 1.7.0.3 (was 8): this many late/bad blocks in a row: the APO stops using this host and, a few seconds later, starts a new one */
+/* 1.7.3.44: the wait for the plugin chain is taken from the block period instead of being fixed at 1 ms. A stereo
+   RNNoise needs most of a millisecond per block on a loaded laptop, so the fixed 1 ms of 1.7.3.30 sat right on the edge:
+   every block the host did not answer in time kept the dry sound, and each of those is a step discontinuity, heard as
+   crackle.
+
+   The rule is  budget = clamp(period / 3, 1 ms, 3 ms), and the honest statement of what that guarantees is exactly:
+   the wait is up to max(1 ms, a third of a block), at most 3 ms. It is NOT "a third of the period": the
+   floor is what makes the difference, and on a short block it dominates. 128 frames at 48 kHz is a 2.67 ms period where
+   1 ms is 37.5 percent, 32 frames is 150 percent of the block, and 128 frames at 96 kHz is 75 percent of a 1.33 ms block.
+   Those are the cases where the floor wins, and they are the reason the wait is stated as a clamp.
+
+   This is a wait budget, not buffering: it adds no latency, and a plugin that answers in time behaves exactly as before.
+   While a plugin is late the wait is a spin, so the cost is up to a third of a block, at most 3 ms, of the sound thread.
+
+   A rate of 0 or less does not assume anything: it returns the floor, because assuming 48 kHz would be the direction that
+   lengthens the wait (480 frames at 96 kHz would then get 3 ms on a 5 ms block). */
+#define MMVL_WAIT_MIN_MS 1
+#define MMVL_WAIT_MAX_MS 3
+static int mmvl_budget_ms(unsigned frames, int rate) {
+    long long ms;
+    if (rate <= 0) return MMVL_WAIT_MIN_MS;   /* no rate: the floor, never an assumed rate that would lengthen the wait */
+    if (frames < 1) frames = 1;
+    ms = (long long)frames * 1000 / rate / 3;   /* a third of the block period, in whole milliseconds */
+    if (ms < MMVL_WAIT_MIN_MS) ms = MMVL_WAIT_MIN_MS;
+    if (ms > MMVL_WAIT_MAX_MS) ms = MMVL_WAIT_MAX_MS;
+    return (int)ms;
+}
 #define MMVL_WAIT_MS     1             /* 1.7.3.30 (was 6, 3 before that): a tenth of a 10 ms block. A block the host does not
                                           answer in time keeps the dry sound and counts a miss, so a slow host cannot stall the microphone.
                                           1.7.3.35.1: with a chain this is the WHOLE chain's budget for one block, shared out in equal

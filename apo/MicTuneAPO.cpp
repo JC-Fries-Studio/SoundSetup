@@ -1329,7 +1329,10 @@ public:
                 int live = 0;
                 for (int k = 0; k < slots; k++) { int i = order[k]; live += mmguard_with(&m_vst[i].ready, &m_vst[i].busy, SlotRunning, &m_vst[i]); }
                 if (live > 0) {
-                    LONGLONG t0 = QpcNow(), budget = mmchain_budget(QpcFreq(), MMVL_WAIT_MS);   // 1.7.3.41: tested in chain_logic_test.c
+                    /* 1.7.3.44: the budget is clamp(period / 3, 1 ms, 3 ms) instead of a fixed 1 ms, so a stereo plugin
+                       under load answers inside it. Never more than 3 ms, and never more than max(1 ms, period / 3).
+                       Tested as a property over every block size and rate in chain_logic_test.c. */
+                    LONGLONG t0 = QpcNow(), budget = mmchain_budget(QpcFreq(), mmvl_budget_ms(frames, (int)(m_rate > 0 ? m_rate : 48000)));   // 1.7.3.41: tested in chain_logic_test.c
                     int turned = 0;
                     for (int k = 0; k < slots; k++) {
                         int i = order[k];
