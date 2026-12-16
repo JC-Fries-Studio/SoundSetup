@@ -273,6 +273,112 @@ public static class Vst
              + share + " percent, went through unprocessed because a plugin did not answer in time, " + tail + ".";
     }
 
+    /// <summary>1.7.3.48: the wait budget he can set, in milliseconds. WaitAuto is automatic: the rule the build has always
+    /// used, a third of a block capped at 3 ms, and it is the default. A number he sets is used as it is, but the filter
+    /// never waits more than half a block, and it clamps anything outside 1 to 5 that it finds in the registry.</summary>
+    public const int WaitAuto = 0, WaitMinMs = 1, WaitMaxMs = 5;
+
+    /// <summary>1.7.3.48: the same clamp the filter applies (apo/mm_vst_chain.h mmchain_wait_ms), as a pure function so it
+    /// can be tested: a DWORD above five is five, including 0x80000000, which would arrive as a negative int; only a zero or
+    /// the absent sentinel is automatic. The window and the filter can therefore never disagree about what he set.</summary>
+    public static int WaitFromRaw(int raw)
+    {
+        uint u = (uint)raw;
+        if (u == 0u || u == 0xFFFFFFFFu) return WaitAuto;
+        return u > (uint)WaitMaxMs ? WaitMaxMs : (int)u;
+    }
+
+    /// <summary>1.7.3.48: the value he set, WaitAuto for automatic, clamped the way the filter clamps it.</summary>
+    public static int WaitSetting()
+    {
+        try
+        {
+            using var k = Registry.LocalMachine.OpenSubKey(OwnApo.ParamsPath);
+            if (k?.GetValue("VstWaitMs") is int v) return WaitFromRaw(v);
+        }
+        catch { }
+        return WaitAuto;
+    }
+
+    public static string? SetWaitSetting(int ms)
+        => ms == WaitAuto
+           ? Write(k => { if (k.GetValue("VstWaitMs") != null) k.DeleteValue("VstWaitMs", false); })
+           : Write(k => k.SetValue("VstWaitMs", Math.Clamp(ms, WaitMinMs, WaitMaxMs), RegistryValueKind.DWord));
+
+    /// <summary>1.7.3.48: the budget the filter is really using, in ms, or 0 when it has not published one yet.</summary>
+    public static int WaitMsInUse()
+    {
+        try
+        {
+            using var k = Registry.LocalMachine.OpenSubKey(OwnApo.ParamsPath);
+            if (k?.GetValue("LiveVstWaitMsEff") is int v) return (int)(uint)v;
+        }
+        catch { }
+        return 0;
+    }
+
+    /// <summary>1.7.3.48: the setting the filter itself read, 0 for automatic, or -1 when it has not published one. This is
+    /// what tells "it has not picked the change up yet" apart from "it had to cut the value down".</summary>
+    public static int WaitSettingInUse()
+    {
+        try
+        {
+            using var k = Registry.LocalMachine.OpenSubKey(OwnApo.ParamsPath);
+            if (k?.GetValue("LiveVstWaitMsSet") is int v) return (int)(uint)v;
+        }
+        catch { }
+        return -1;
+    }
+
+    /// <summary>1.7.3.48: how many slots the last block's wait was shared between, or 0 when no chain has run.</summary>
+    public static int RunningSlots()
+    {
+        try
+        {
+            using var k = Registry.LocalMachine.OpenSubKey(OwnApo.ParamsPath);
+            if (k?.GetValue("LiveVstRunning") is int v) return (int)(uint)v;
+        }
+        catch { }
+        return 0;
+    }
+
+    static string Ms1(long tenths) => (tenths / 10).ToString(CultureInfo.InvariantCulture) + "." + (tenths % 10).ToString(CultureInfo.InvariantCulture) + " ms";
+
+    /// <summary>1.7.3.48: the wait budget in force and how the filter shares it out, in the same words in the window and in
+    /// diagnose. Kept short on purpose: this is spoken while he is listening to a live microphone, so the split is one
+    /// clause and the reason the last slot can have more is in the README, not in the line. The split is left out of the
+    /// not-picked-up form, because it would describe the old value; the settled sentence follows a second or two later.</summary>
+    public static string WaitSentence(int set, int inUse, int running, int inUseSet)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        if (inUseSet < 0)
+            return set == WaitAuto
+                 ? "Wait budget: automatic, a third of a block up to 3 ms. The filter has not reported the value it is using yet."
+                 : "Wait budget: " + set.ToString(inv) + " ms, set by you. The filter has not reported the value it is using yet.";
+        if (running <= 0)
+            return set == WaitAuto
+                 ? "Wait budget: automatic. No plugin is running."
+                 : "Wait budget: " + set.ToString(inv) + " ms, set by you. No plugin is running.";
+        if (inUseSet != set)
+            return set == WaitAuto
+                 ? "Wait budget: automatic. Not picked up yet; still using " + Ms1(inUse * 10L) + "."
+                 : "Wait budget: " + set.ToString(inv) + " ms. Not picked up yet; still using " + Ms1(inUse * 10L) + ".";
+        string head = set == WaitAuto ? "Wait budget: automatic, " + Ms1(inUse * 10L) + " now."
+                    : inUse == set ? "Wait budget: " + set.ToString(inv) + " ms, in use."
+                    : "Wait budget: " + set.ToString(inv) + " ms set, using " + Ms1(inUse * 10L) + ": half a block, with a 1 ms minimum.";
+        return head + SplitText(inUse * 10L, running);
+    }
+
+    /// <summary>1.7.3.48: who gets what. Every running slot gets an equal share; the deadlines are cumulative because the
+    /// slots run in chain order, so the last slot can have the whole wait if the earlier ones used nothing.</summary>
+    static string SplitText(long all, int running)
+    {
+        if (running <= 0) return "";
+        if (running == 1) return " One plugin gets the whole " + Ms1(all) + ".";
+        string n = running == 2 ? "Two" : running == 3 ? "Three" : running == 4 ? "Four" : running.ToString(CultureInfo.InvariantCulture);
+        return " " + n + " plugins share it, " + Ms1(all / running) + " each; the last can have up to " + Ms1(all) + ".";
+    }
+
     /// <summary>1.7.3.47: the value a percentile carries when the answer fell in the open top bucket. It is not a time:
     /// it means slower than the highest real bound, and it is always spoken as words.</summary>
     public const uint AnswerOverTop = 0xFFFFFFFFu;

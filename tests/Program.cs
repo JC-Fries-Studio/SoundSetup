@@ -241,7 +241,7 @@ Check(cfg.Contains(ApoSetup.ConfigVersionTag), "config has version tag");
     Check(!form.Contains("Task.Run("), "the window never runs audio work on the thread pool");
     var proj = File.ReadAllText(Path.Combine(src, "MicTune.csproj"));
     Check(proj.Contains("<PublishTrimmed>false</PublishTrimmed>") && proj.Contains("<BuiltInComInteropSupport>true</BuiltInComInteropSupport>") && !proj.Contains("<PublishAot>true"), "publish keeps COM interop (no trimming, no AOT)");
-    Check(proj.Contains("<Version>1.7.3.47</Version>") && proj.Contains("<FileVersion>1.7.3.47</FileVersion>"), "version 1.7.3.47");
+    Check(proj.Contains("<Version>1.7.3.48</Version>") && proj.Contains("<FileVersion>1.7.3.48</FileVersion>"), "version 1.7.3.48");
     Check(proj.Contains("<SelfContained>true</SelfContained>") && proj.Contains("<PublishTrimmed>false</PublishTrimmed>") && proj.Contains("<PublishAot>false</PublishAot>"), "1.6.2: self-contained, never trimmed or AOT");
     { var nsi = File.ReadAllText(Path.Combine(src, "..", "installer", "MicTune.nsi")); Check(!nsi.Contains("CheckDotnet") && !nsi.Contains("DOTNET_URL"), "Setup does not ask for .NET"); Check(!nsi.Contains("SecStartup") && !nsi.Contains("WriteRegStr HKCU \"${RUNKEY}\"") && nsi.Contains("RemoveStartupEntries") && nsi.Contains("EnumRegKey $R1 HKU"), "1.7.1.0: Setup has no startup page and never writes a Run entry; the uninstaller removes it"); 
       int rse = nsi.IndexOf("!macro RSE un"); string rseBody = nsi.Substring(rse, nsi.IndexOf("!macroend", rse) - rse);
@@ -576,7 +576,7 @@ string FindUp(string name) { var d = new DirectoryInfo(AppContext.BaseDirectory)
         Check(readme.Contains("INSTALLING OVER MONO MIC OR MICTUNE") && readme.Contains("Since 1.7.3.15 the program lives in C:\\Program Files\\SoundSetup") && readme.Contains("reads the old folder from the uninstall entry") && readme.Contains("You keep one app") && readme.Contains("keeps that folder and does not move it"), "1.7.3.10: the Read me explains the rename and what Setup does to the old MicTune install, including the move to the new folder");
         Check(readme.Contains("C:\\ProgramData\\SoundSetup") && readme.Contains("C:\\ProgramData\\MicTune"), "1.7.3.30: the Read me names both log folders: the app's health log in ProgramData\\SoundSetup and the filter's own log in ProgramData\\MicTune");
         string keys = File.ReadAllText(Path.Combine(FindUp("src"), "..", "docs", "SHORTCUT-KEYS.txt"));
-        Check(keys.Contains("SoundSetup 1.7.3.47 - shortcut keys") && keys.Contains("Alt+0        Keyboard shortcuts") && keys.Contains("Win+F3       Louder") && keys.Contains("Ctrl+Win+F3  Louder") && keys.Contains("Ctrl+Alt+F10 Mute or unmute the microphone chosen in SoundSetup") && keys.Contains("a function key (F1 to F24) on its own"), "1.7.3.10: the shortcut keys list is current: the volume keys, the mute key, the Keyboard shortcuts window and the recording rule");
+        Check(keys.Contains("SoundSetup 1.7.3.48 - shortcut keys") && keys.Contains("Alt+0        Keyboard shortcuts") && keys.Contains("Win+F3       Louder") && keys.Contains("Ctrl+Win+F3  Louder") && keys.Contains("Ctrl+Alt+F10 Mute or unmute the microphone chosen in SoundSetup") && keys.Contains("a function key (F1 to F24) on its own"), "1.7.3.10: the shortcut keys list is current: the volume keys, the mute key, the Keyboard shortcuts window and the recording rule");
         string diag = File.ReadAllText(Path.Combine(FindUp("src"), "..", "publish", "diagnose.ps1"));
         /* 1.7.3.31: the app moved its own health log to ProgramData\SoundSetup in 1.7.3.30, so diagnose has to read two
            folders now: the filter's and the VST host's logs are still in MicTune, and the app's health log is in
@@ -1092,7 +1092,7 @@ Check(OwnApo.HasEqualizerApo(new[] { "x", "{eacd2258-fcac-4ff4-b36d-419e924a6d79
         Check(brs20.Contains("-DOUTFILE=\"$OUT/SoundSetup-$V-Setup.exe\"") && brs20.Contains("sha256sum \"SoundSetup-$V-Setup.exe\" > \"SoundSetup-$V-Setup.exe.sha256\"") && !brs20.Contains("MicTune-$V-Setup"), "1.7.3.20: the build writes SoundSetup-<version>-Setup.exe and its checksum, and nothing under the old name");
         Check(nsi2.Contains("!define OUTFILE \"SoundSetup-${VERSION}-Setup.exe\""), "1.7.3.20: the installer's own default output name is the SoundSetup one");
         string readme20 = File.ReadAllText(Path.Combine(FindUp("installer"), "..", "publish", "README.txt"));
-        Check(readme20.Contains("Run SoundSetup-1.7.3.47-Setup.exe.") && !readme20.Contains("MicTune-1.7.3.46-Setup.exe"), "1.7.3.20: the Read me tells him to run the SoundSetup Setup");
+        Check(readme20.Contains("Run SoundSetup-1.7.3.48-Setup.exe.") && !readme20.Contains("MicTune-1.7.3.46-Setup.exe"), "1.7.3.20: the Read me tells him to run the SoundSetup Setup");
     }
 
     // 1.7.3.21: the mute hotkey mutes the microphone chosen in the app, not the Windows default recording device.
@@ -1432,7 +1432,7 @@ if (Environment.GetEnvironmentVariable("MICTUNE_DUMP") is string dumpDir && dump
     { string srcDir = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "src"), root = Path.GetFullPath(Path.Combine(srcDir, ".."));
       string vf3 = File.ReadAllText(Path.Combine(srcDir, "VstForm.cs")), lk = File.ReadAllText(Path.Combine(root, "apo", "mm_vst_link.h")), ap = File.ReadAllText(Path.Combine(root, "apo", "MicTuneAPO.cpp")), dg = File.ReadAllText(Path.Combine(root, "publish", "diagnose.ps1"));
       Check(vf3.Contains("Deactivate += ") && vf3.Contains("FormClosing += ") && vf3.Contains("Vst.HostRunning()"), "1.7.0.3: typed number is committed on deactivate and close; status knows if the host runs");
-      Check(lk.Contains("MMVL_MAX_MISSES  32u") && lk.Contains("MMVL_WAIT_MIN_MS 1") && lk.Contains("MMVL_WAIT_MAX_MS 3") && ap.Contains("mmchain_budget(QpcFreq(), mmvl_budget_ms(frames,") && ap.Contains("VstPollDone(v.done, mmchain_deadline(t0, budget, turned, live))") && ap.Contains("WaitForSingleObject(done, 0)") && !ap.Contains("WaitForSingleObject(v.done, MMVL_WAIT_MS)"), "1.7.3.44: the block budget is clamp(period / 3, 1 ms, 3 ms) - never more than 3 ms and never more than max(1 ms, period / 3) - so a stereo plugin under load answers inside it; the polled wait of 1.7.2.0/1.7.3.36 is kept (never a timeout that waits for a timer tick), and 32 late blocks before a slot is treated as failed");
+      Check(lk.Contains("MMVL_MAX_MISSES  32u") && lk.Contains("MMVL_WAIT_MIN_MS 1") && lk.Contains("MMVL_WAIT_MAX_MS 3") && ap.Contains("mmchain_budget(QpcFreq(), waitMs)") && ap.Contains("mmvl_budget_ms_set(frames,") && ap.Contains("VstPollDone(v.done, mmchain_deadline(t0, budget, turned, live))") && ap.Contains("WaitForSingleObject(done, 0)") && !ap.Contains("WaitForSingleObject(v.done, MMVL_WAIT_MS)"), "1.7.3.44 / 1.7.3.48: automatic is clamp(period / 3, 1 ms, 3 ms), and a value he sets is the smaller of that and half a block with a 1 ms floor, both proved as properties in chain_logic_test.c; the polled wait of 1.7.2.0/1.7.3.36 is kept (never a timeout that waits for a timer tick), and 32 late blocks before a slot is treated as failed");
       /* 1.7.3.43: the retry ladder moved out of the filter into apo/mm_vst_slot.h when the give-up was added, and the
          "no permanent give-up" this check used to assert is deliberately gone: three host exits in a row now stop the
          slot. The numbers are still the 1.7.3.36 ones, and vst_slot_test drives them. */
@@ -2199,17 +2199,17 @@ if (Environment.GetEnvironmentVariable("MICTUNE_DUMP") is string dumpDir && dump
     string nsi = File.ReadAllText(Path.Combine(root, "..", "installer", "MicTune.nsi"));
     string csproj = File.ReadAllText(Path.Combine(root, "..", "src", "MicTune.csproj"));
     string cpp = File.ReadAllText(Path.Combine(root, "MicTuneAPO.cpp"));
-    string notes = Path.Combine(root, "..", "releases", "RELEASE-NOTES-1.7.3.47.md");
-    Check(br.Contains("V=1.7.3.47") && nsi.Contains("!define VERSION \"1.7.3.47\"") && csproj.Contains("<Version>1.7.3.47</Version>") &&
-          csproj.Contains("<AssemblyVersion>1.7.3.47</AssemblyVersion>") && csproj.Contains("<FileVersion>1.7.3.47</FileVersion>") &&
+    string notes = Path.Combine(root, "..", "releases", "RELEASE-NOTES-1.7.3.48.md");
+    Check(br.Contains("V=1.7.3.48") && nsi.Contains("!define VERSION \"1.7.3.48\"") && csproj.Contains("<Version>1.7.3.48</Version>") &&
+          csproj.Contains("<AssemblyVersion>1.7.3.48</AssemblyVersion>") && csproj.Contains("<FileVersion>1.7.3.48</FileVersion>") &&
           cpp.Contains("#define MT_FILTER_VERSION MM_BUILD_VERSION_W") && File.Exists(notes) &&
-          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("\"1.7.3.47\"") &&
-          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("L\"1.7.3.47\"") &&
+          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("\"1.7.3.48\"") &&
+          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("L\"1.7.3.48\"") &&
           File.ReadAllText(Path.Combine(root, "MicTuneVstHost.c")).Contains("MM_BUILD_VERSION") &&
-          File.ReadAllText(Path.Combine(root, "..", "publish", "NOTICE.txt")).StartsWith("SoundSetup 1.7.3.47 - NOTICE") &&
-          File.ReadAllText(Path.Combine(root, "..", "publish", "README.txt")).StartsWith("SoundSetup 1.7.3.47, by") &&
-          File.ReadAllText(Path.Combine(root, "..", "docs", "SHORTCUT-KEYS.txt")).StartsWith("SoundSetup 1.7.3.47 - shortcut keys"),
-        "1.7.3.47: the build script, the installer, the project and the filter all say 1.7.3.47, the release notes exist, and so do the three files the packages ship (NOTICE, README, shortcut keys)");
+          File.ReadAllText(Path.Combine(root, "..", "publish", "NOTICE.txt")).StartsWith("SoundSetup 1.7.3.48 - NOTICE") &&
+          File.ReadAllText(Path.Combine(root, "..", "publish", "README.txt")).StartsWith("SoundSetup 1.7.3.48, by") &&
+          File.ReadAllText(Path.Combine(root, "..", "docs", "SHORTCUT-KEYS.txt")).StartsWith("SoundSetup 1.7.3.48 - shortcut keys"),
+        "1.7.3.48: the build script, the installer, the project and the filter all say 1.7.3.48, the release notes exist, and so do the three files the packages ship (NOTICE, README, shortcut keys)");
 }
 
 // 1.7.3.43: the portable package has the 32-bit host too. It was copied into dist/SoundSetup but left out of the zip, so
@@ -2341,6 +2341,72 @@ if (Environment.GetEnvironmentVariable("MICTUNE_DUMP") is string dumpDir && dump
         "1.7.3.47: a time on a half tenth of a millisecond rounds up in both places, not to even in one of them");
     Check(vf47.Contains("Vst.AnswerSentence(") && dg47.Contains("Answer times, last ten seconds, approximate:") && dg47.Contains("MsText"),
         "1.7.3.47: the window and diagnose print the answer times in the same words");
+}
+
+// 1.7.3.48: the wait budget he can set. The arithmetic is a property in chain_logic_test.c; these are the words he reads
+// and the wiring between the box, the registry and the filter.
+{
+    string apo48 = File.ReadAllText(Path.Combine(FindUp("apo"), "MicTuneAPO.cpp"));
+    string ch48 = File.ReadAllText(Path.Combine(FindUp("apo"), "mm_vst_chain.h"));
+    string lk48 = File.ReadAllText(Path.Combine(FindUp("apo"), "mm_vst_link.h"));
+    string vst48 = File.ReadAllText(Path.Combine(FindUp("src"), "Vst.cs"));
+    string vf48 = File.ReadAllText(Path.Combine(FindUp("src"), "VstForm.cs"));
+    string dg48 = File.ReadAllText(Path.Combine(FindUp("publish"), "diagnose.ps1"));
+    Check(Vst.WaitSentence(Vst.WaitAuto, 3, 2, Vst.WaitAuto) == "Wait budget: automatic, 3.0 ms now. Two plugins share it, 1.5 ms each; the last can have up to 3.0 ms.",
+        "1.7.3.48: automatic in force says it is today's rule, and the split is one short clause");
+    Check(Vst.WaitSentence(5, 5, 2, 5) == "Wait budget: 5 ms, in use. Two plugins share it, 2.5 ms each; the last can have up to 5.0 ms.",
+        "1.7.3.48: a value in force says so and the split follows the budget he set");
+    Check(Vst.WaitSentence(5, 3, 2, 5) == "Wait budget: 5 ms set, using 3.0 ms: half a block, with a 1 ms minimum. Two plugins share it, 1.5 ms each; the last can have up to 3.0 ms.",
+        "1.7.3.48: a value cut down by the half-a-block rule says why, in the same breath as the split");
+    Check(Vst.WaitSentence(5, 3, 2, 3) == "Wait budget: 5 ms. Not picked up yet; still using 3.0 ms.",
+        "1.7.3.48: a change the filter has not read yet says that, and leaves the split out because it would describe the old value");
+    Check(Vst.WaitSentence(Vst.WaitAuto, 5, 2, 5) == "Wait budget: automatic. Not picked up yet; still using 5.0 ms.",
+        "1.7.3.48: going back to automatic while five is still in force says it has not been picked up yet, never that automatic is now 5 ms");
+    Check(Vst.WaitSentence(5, 5, 1, 5) == "Wait budget: 5 ms, in use. One plugin gets the whole 5.0 ms.",
+        "1.7.3.48: one plugin gets the whole wait");
+    Check(Vst.WaitSentence(Vst.WaitAuto, 3, 4, Vst.WaitAuto) == "Wait budget: automatic, 3.0 ms now. Four plugins share it, 0.7 ms each; the last can have up to 3.0 ms.",
+        "1.7.3.48: four plugins each get their own share, instead of one ladder of times attributed to the first slot");
+    Check(Vst.WaitSentence(Vst.WaitAuto, 0, 0, Vst.WaitAuto) == "Wait budget: automatic. No plugin is running.",
+        "1.7.3.48: with nothing running it says so, instead of naming a split for slots that are not there");
+    Check(Vst.WaitSentence(4, 0, 0, 4) == "Wait budget: 4 ms, set by you. No plugin is running.",
+        "1.7.3.48: and a value he set is still named when nothing is running");
+    Check(Vst.WaitSentence(Vst.WaitAuto, 0, 0, -1) == "Wait budget: automatic, a third of a block up to 3 ms. The filter has not reported the value it is using yet.",
+        "1.7.3.48: before the filter has reported anything the sentence says so and never invents a number");
+    Check(Vst.WaitSentence(3, 3, 0, 3) == "Wait budget: 3 ms, set by you. No plugin is running.",
+        "1.7.3.48: with no chain running there is no split to state, so none is stated");
+    /* Every spoken form stays near the length of the agreed wording: the longest of them is the limited form at 31 words,
+       and nothing may creep past 34 while this is read out over a live microphone. */
+    foreach (int[] c in new[] { new[] { 0, 3, 2, 0 }, new[] { 5, 5, 2, 5 }, new[] { 5, 3, 2, 5 }, new[] { 0, 3, 4, 0 } })
+        Check(Vst.WaitSentence(c[0], c[1], c[2], c[3]).Split(' ').Length <= 34,
+            "1.7.3.48: every spoken form stays near the agreed length, so nothing creeps back into a paragraph");
+    /* The app's clamp must be the filter's clamp, or the window and the filter disagree about what he set. */
+    Check(Vst.WaitFromRaw(6) == 5 && Vst.WaitFromRaw(unchecked((int)0x80000000u)) == 5 && Vst.WaitFromRaw(unchecked((int)0xFFFFFFFEu)) == 5,
+        "1.7.3.48: the window clamps a registry value above five to five, including one that reads as a negative number, exactly as the filter does");
+    Check(Vst.WaitFromRaw(0) == Vst.WaitAuto && Vst.WaitFromRaw(-1) == Vst.WaitAuto && Vst.WaitFromRaw(4) == 4,
+        "1.7.3.48: a zero and the absent sentinel are automatic, and a value inside the range is used as it is");
+
+    /* The wiring: the clamp is in the filter, the value in use is published, and both places print the same words. */
+    Check(ch48.Contains("static int mmchain_wait_ms(unsigned raw)") && apo48.Contains("s->waitMs = (DWORD)mmchain_wait_ms(ReadApoDword(L\"VstWaitMs\", 0xFFFFFFFFu))"),
+        "1.7.3.48: the filter clamps the value it reads out of the registry, not the app alone");
+    Check(lk48.Contains("static int mmvl_budget_ms_set(") && apo48.Contains("int waitMs = mmvl_budget_ms_set(frames,"),
+        "1.7.3.48: the block loop takes its budget from the clamped setting, never above half a block");
+    Check(apo48.Contains("LiveSet(L\"LiveVstWaitMsEff\", m_waitEff)") && apo48.Contains("LiveSet(L\"LiveVstRunning\", m_running)") && apo48.Contains("m_waitEff = (DWORD)waitMs;"),
+        "1.7.3.48: the budget really in use and the number of slots it was shared between are published, so the window names the split for the setting he has");
+    Check(apo48.Contains("LiveSet(L\"LiveVstWaitMsSet\", m_waitMs)") && vst48.Contains("public static int WaitSettingInUse()")
+          && vf48.Contains("Vst.WaitSettingInUse()") && dg48.Contains("$wsetlive"),
+        "1.7.3.48: the filter also publishes the setting it read, so he can confirm his change took effect and the window can tell that apart from the half-a-block cut");
+    Check(vst48.Contains("VstWaitMs") && vst48.Contains("public static int WaitMsInUse()") && vst48.Contains("public static int RunningSlots()"),
+        "1.7.3.48: the window reads the setting it wrote and the value the filter is really using");
+    Check(vf48.Contains("cmbWait.AccessibleName = \"Wait budget\"") && vf48.Contains("Vst.SetWaitSetting(want)") && vf48.Contains("lblWait.Text = chain.Length == 0 ? \"\" : Vst.WaitSentence("),
+        "1.7.3.48: the wait budget has its own named control, writes the setting at once, and shows the sentence beside the figures it moves");
+    Check(vf48.Contains("? \" millisecond.\" : \" milliseconds.\"") && vf48.Contains("pendingWaitSay = true")
+          && vf48.Contains("bool settled = waitInUseSet == waitSet;") && vf48.Contains("if (settled) { Say(lblWait.Text); pendingWaitSay = false; }")
+          && vf48.IndexOf("pendingWaitAt > 15000) pendingWaitSay = false;") < vf48.IndexOf("if (pendingWaitSay && chain.Length > 0)"),
+        "1.7.3.48: the change speaks only the short confirmation, and the sentence is spoken once from the poll when the filter's own reading matches, so he never hears the not-picked-up form as the last word");
+    Check(dg48.Contains("function WaitSentence") && dg48.Contains("Say (WaitSentence $wset"),
+        "1.7.3.48: diagnose prints the same sentence from the same numbers");
+    Check(Vst.WaitAuto == 0 && Vst.WaitMinMs == 1 && Vst.WaitMaxMs == 5,
+        "1.7.3.48: automatic is zero and the range he can set is 1 to 5 ms, the same numbers the filter clamps to");
 }
 
 Console.WriteLine(fail == 0 ? "ALL PASSED" : fail + " FAILED");

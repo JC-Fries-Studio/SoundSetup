@@ -92,7 +92,50 @@ int main(void) {
             Check(mmvs_bucket(100000) == MMVS_BUCKETS - 1 && mmvs_percentile(&s1, 99) == MMVS_OVER_TOP,
                 "1.7.3.47: a 100 ms answer is in the top bucket, and a percentile that falls there reports the open bucket, which every caller renders as 20 ms or more");
         }
-        /* 1.7.3.47: a window with more than about 43 million samples must not wrap the target. total * pct in 32 bits
+        /* 1.7.3.48: the wait budget he can set. The clamp lives in the filter, because the registry is writable by anything. */
+    Check(mmchain_wait_ms(0xFFFFFFFFu) == MMCHAIN_WAIT_AUTO && mmchain_wait_ms(0) == MMCHAIN_WAIT_AUTO,
+        "1.7.3.48: an absent value and a zero are both automatic, so a missing key never changes the rule the build has always used");
+    Check(mmchain_wait_ms(1) == 1 && mmchain_wait_ms(3) == 3 && mmchain_wait_ms(5) == 5,
+        "1.7.3.48: a value inside the range is used as it is");
+    Check(mmchain_wait_ms(6) == 5 && mmchain_wait_ms(1000) == 5 && mmchain_wait_ms(2147483647u) == 5
+          && mmchain_wait_ms(0x80000000u) == 5 && mmchain_wait_ms(0xFFFFFFFEu) == 5,
+        "1.7.3.48: every value above five, written straight into the registry by something else, is clamped to five by the filter, including 0x80000000, which would read as a negative number");
+    Check(mmvl_budget_ms_set(480, 48000, 5) == 5 && mmvl_budget_ms_set(480, 48000, 0) == 3,
+        "1.7.3.48: on a 10 ms block five is allowed, and automatic is today's three");
+    Check(mmvl_budget_ms_set(288, 48000, 5) == 3 && mmvl_budget_ms_set(128, 48000, 5) == 1,
+        "1.7.3.48: on a 6 ms block five becomes three, half the block, and on a 2.7 ms block it becomes the floor");
+    /* the property: every block size, every rate, every value from automatic to above the ceiling */
+    {
+        static const int frames_list[] = { 1, 2, 16, 32, 64, 100, 128, 240, 256, 288, 480, 512, 960, 1024, 2048, 4096, 8192 };
+        static const int rates[] = { 8000, 11025, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000 };
+        int bad = 0, cases = 0;
+        for (unsigned fi = 0; fi < sizeof frames_list / sizeof frames_list[0]; fi++)
+            for (unsigned ri = 0; ri < sizeof rates / sizeof rates[0]; ri++)
+                for (int want = 0; want <= 6; want++) {
+                    int eff = mmvl_budget_ms_set((unsigned)frames_list[fi], rates[ri], want);
+                    /* 1.7.3.48: the block period in microseconds from the frames and the rate, worked out here and NOT by
+                       the rule under test. The earlier version recomputed half a block with the same integer arithmetic and
+                       the same floor, so it would have passed with the half-block formula wrong. */
+                    long long period_us = (long long)frames_list[fi] * 1000000LL / rates[ri];
+                    long long cap_us = period_us / 2;
+                    if (cap_us < 1000) cap_us = 1000;   /* the 1 ms floor wins where half a block is shorter than that */
+                    cases++;
+                    if (eff < MMCHAIN_WAIT_MIN_MS) bad++;                                  /* never below the floor */
+                    if ((long long)eff * 1000LL > cap_us) bad++;                            /* never more than half a block, floor aside */
+                    if (want >= MMCHAIN_WAIT_MIN_MS && want <= MMCHAIN_WAIT_MAX_MS && eff > want) bad++;   /* never more than he set */
+                    if (want > MMCHAIN_WAIT_MAX_MS && eff > MMCHAIN_WAIT_MAX_MS) bad++;
+                    if (want == MMCHAIN_WAIT_AUTO && eff != mmvl_budget_ms((unsigned)frames_list[fi], rates[ri])) bad++;   /* automatic is today exactly */
+                }
+        Check(bad == 0 && cases == 17 * 11 * 7,
+            "1.7.3.48 property: over every block size from 1 to 8192 frames, every rate from 8 to 192 kHz and every value from automatic to 6, the wait is never more than he set, never more than half a block (or the 1 ms floor where half a block is shorter), never below 1 ms, and automatic is exactly today's rule");
+        /* The two cases where the floor, not half a block, is the limit: 64 frames at 48 kHz is a 1.33 ms block and 32
+           frames is 0.67 ms, so a 1 ms wait is more than half of the block there. That is why the sentence says "the smaller
+           of your setting and half a block, and never below 1 ms" rather than "never more than half a block". */
+        Check(mmvl_budget_ms_set(64, 48000, 5) == 1 && mmvl_budget_ms_set(32, 48000, 5) == 1,
+            "1.7.3.48: on a block shorter than 2 ms the 1 ms floor is the limit, so the wait can be more than half the block and the words say so");
+    }
+
+    /* 1.7.3.47: a window with more than about 43 million samples must not wrap the target. total * pct in 32 bits
            wrapped past that, and the percentile then reported a bucket far below the real one: with 10 million answers
            in the first bucket and 90 million in the second, a 32-bit target of 7,050,327 made the median the first. */
         {

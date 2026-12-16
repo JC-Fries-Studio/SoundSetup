@@ -1,4 +1,4 @@
-SoundSetup 1.7.3.47, by JC Fries Studio
+SoundSetup 1.7.3.48, by JC Fries Studio
 Read me first
 
 SoundSetup turns a stereo microphone, like a Realtek microphone, into one clear channel (mono), so other apps hear all of you. It has an equalizer and a compressor to make your voice sound better. SoundSetup was called MicTune before this version, and Mono Mic before 1.2.0. Version 1.2.0 brought automatic updates from GitHub; this version brings the SoundSetup name, and your settings come with it. Everything else works as in Mono Mic 1.1.1, with the same shortcuts.
@@ -6,7 +6,7 @@ SoundSetup turns a stereo microphone, like a Realtek microphone, into one clear 
 
 INSTALLING
 
-1. Run SoundSetup-1.7.3.47-Setup.exe.
+1. Run SoundSetup-1.7.3.48-Setup.exe.
 2. Windows SmartScreen may say "Windows protected your PC", because SoundSetup is not signed with a paid code-signing certificate. This is expected. Press Tab to "More info" and press Enter, then press Tab to "Run anyway" and press Enter. Then choose Yes when Windows asks for administrator permission.
 3. The Setup pages: Welcome, then the install folder (Program Files\SoundSetup is fine), then the parts to install:
    - SoundSetup (required).
@@ -53,6 +53,24 @@ SoundSetup checks for a newer version on its GitHub page, https://github.com/JC-
 - Check for updates (Alt+O) checks right away, and always tells you the result: you have the newest version, no internet, GitHub busy, and so on. Automatic checks stay silent when there is nothing new or something goes wrong.
 - To stop automatic checks, uncheck "Check for updates automatically" (Alt+I). Check for updates (Alt+O) still works.
 - GitHub allows about 60 checks an hour from one internet connection. If that is used up, Check for updates says when to try again.
+
+
+WHAT IS NEW IN 1.7.3.48
+
+The wait budget is yours to set. Nothing changes if you leave it on Automatic.
+
+- The VST window has a new choice, Wait budget: Automatic, or 1 to 5 milliseconds. Automatic is what it does today: a
+  third of a block, never more than 3 ms.
+- A number you set is used as it is, but the wait is the smaller of that and half a block, and never below 1 ms. On a
+  short block it uses less than you asked, and the line under the box says so. Below a 2 ms block the 1 ms floor is the
+  limit, so the wait there can be more than half the block.
+- The line under it also says how the wait is shared: every running slot gets an equal share, and because the slots run in
+  chain order a slot's deadline is its own share plus whatever the earlier slots left unused, so the last slot can have
+  the whole wait. That is what to read a slot's miss count against.
+- Raising it can help or hurt. While a plugin is late the sound thread is waiting for it on the same machine, so a larger
+  budget can let a nearly fast enough plugin answer, or can take time from the plugin it is waiting for. The miss share in
+  the same window is how you tell which way it went.
+- The sound, the chain, its latency and every setting you already have are unchanged.
 
 
 WHAT IS NEW IN 1.7.3.47

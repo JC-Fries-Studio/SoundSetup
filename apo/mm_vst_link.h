@@ -3,6 +3,7 @@
    One block of sound goes APO -> host -> APO per request. If the host is late, wrong or gone, the APO keeps the dry sound. */
 #ifndef MM_VST_LINK_H
 #define MM_VST_LINK_H
+#include "mm_vst_chain.h"   /* 1.7.3.48: the wait budget's allowed range lives with the chain's decisions */
 #include <string.h>
 #include <math.h>
 
@@ -48,6 +49,22 @@ static int mmvl_budget_ms(unsigned frames, int rate) {
     if (ms > MMVL_WAIT_MAX_MS) ms = MMVL_WAIT_MAX_MS;
     return (int)ms;
 }
+/* 1.7.3.48: the wait budget in force, from the value he set. MMCHAIN_WAIT_AUTO keeps today's rule exactly (a third of the
+   block, capped at 3 ms). A value he set is used as it is, limited to half the block period and never below 1 ms: on a block
+   shorter than 2 ms the floor is the limit, so the wait can be more than half of such a block. With no rate there is no
+   period to halve, so the floor is used: never an assumed rate that would lengthen the wait. Tested as a property over
+   every period and every value. */
+static int mmvl_budget_ms_set(unsigned frames, int rate, int set_ms) {
+    long long half;
+    if (rate <= 0 || frames < 1) return MMVL_WAIT_MIN_MS;
+    if (set_ms == MMCHAIN_WAIT_AUTO) return mmvl_budget_ms(frames, rate);
+    half = (long long)frames * 1000 / rate / 2;
+    if (half < MMVL_WAIT_MIN_MS) half = MMVL_WAIT_MIN_MS;
+    if (set_ms < MMCHAIN_WAIT_MIN_MS) set_ms = MMCHAIN_WAIT_MIN_MS;
+    if (set_ms > MMCHAIN_WAIT_MAX_MS) set_ms = MMCHAIN_WAIT_MAX_MS;
+    return (int)(set_ms < half ? set_ms : half);
+}
+
 #define MMVL_WAIT_MS     1             /* 1.7.3.30 (was 6, 3 before that): a tenth of a 10 ms block. A block the host does not
                                           answer in time keeps the dry sound and counts a miss, so a slow host cannot stall the microphone.
                                           1.7.3.35.1: with a chain this is the WHOLE chain's budget for one block, shared out in equal

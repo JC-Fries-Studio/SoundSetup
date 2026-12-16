@@ -45,6 +45,25 @@ static int mmchain_verdict(int q, int got, unsigned missesBefore) {
     return missesBefore > 0 ? MMCHAIN_RESYNC : MMCHAIN_USED;
 }
 
+/* 1.7.3.48: the wait budget he can set, in milliseconds, and the clamp that makes any value safe.
+   MMCHAIN_WAIT_AUTO (0) is automatic: today's rule, a third of the block capped at 3 ms, and the default. A value he sets
+   himself is 1 to 5 ms. The app writes VstWaitMs, but anything can write that key, so the filter clamps what it reads
+   rather than trusting it: an absent value or a zero is automatic, every value above the ceiling is the ceiling. What the
+   filter then uses is the smaller of that and half the block period, with a 1 ms floor by mmvl_budget_ms_set: on a block
+   shorter than 2 ms the floor is what the wait is, so the wait can be more than half of such a block. Tested as a property
+   in tests-linux/chain_logic_test.c. */
+#define MMCHAIN_WAIT_AUTO       0
+#define MMCHAIN_WAIT_MIN_MS     1
+#define MMCHAIN_WAIT_MAX_MS     5
+static int mmchain_wait_ms(unsigned raw) {
+    /* 1.7.3.48: taken as the unsigned DWORD it is, so 0x80000000 cannot arrive as a negative number and read as automatic:
+       every value above five is five, and only the sentinel and a zero mean automatic. */
+    if (raw == 0xFFFFFFFFu) return MMCHAIN_WAIT_AUTO;   /* the value is not there at all */
+    if (raw == 0) return MMCHAIN_WAIT_AUTO;
+    if (raw > MMCHAIN_WAIT_MAX_MS) return MMCHAIN_WAIT_MAX_MS;
+    return (int)raw;
+}
+
 /* 1.7.3.47: how many counts arrived since the last publish, so a figure shown under "last ten seconds" is that window
    and not the life of the slot. A counter that went backwards means the slot was reopened (the client is zeroed when a
    slot opens), so the window starts again from what it has now instead of underflowing to a huge number. */

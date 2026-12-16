@@ -9,7 +9,7 @@ RequestExecutionLevel admin
 
 !define APPNAME "SoundSetup"
 !define COMPANY "JC Fries Studio"
-!define VERSION "1.7.3.47"
+!define VERSION "1.7.3.48"
 !define EXE "SoundSetup.exe"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\JCFriesStudio.MicTune"
 !define RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"

@@ -10,7 +10,11 @@ public sealed class VstForm : Form
     readonly TextBox txtStatus = new();
     readonly ListBox lstParams = new();
     readonly NumericUpDown numValue = new();
-    readonly Label lblDisplay = new(), lblTotal = new(), lblAnswer = new(), lblBlocks = new();
+    readonly Label lblDisplay = new(), lblTotal = new(), lblAnswer = new(), lblBlocks = new(), lblWait = new();
+    readonly ComboBox cmbWait = new();
+    bool loadingWait;
+    bool pendingWaitSay;        // 1.7.3.48: the sentence is owed once the filter has picked the change up
+    long pendingWaitAt;
     readonly RadioButton[] rbSlot = new RadioButton[Slots];
     readonly CheckBox[] chkSlot = new CheckBox[Slots];
     readonly Label[] lblSlot = new Label[Slots];
@@ -103,6 +107,32 @@ public sealed class VstForm : Form
 
         lblTotal.AutoSize = true; lblTotal.TabIndex = tab++; lblTotal.AccessibleName = "Chain latency";
         t.Controls.Add(lblTotal);
+        /* 1.7.3.48: the wait budget he can change, next to the figures it moves. Automatic is today's rule; a number he
+           picks is used as it is, but the filter never waits more than half a block and clamps what it reads. */
+        var waitRow = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.LeftToRight, TabIndex = tab++ };
+        var lblWaitName = new Label { Text = "Wait &budget", AutoSize = true, Margin = new Padding(0, 6, 6, 0) };
+        cmbWait.DropDownStyle = ComboBoxStyle.DropDownList;
+        cmbWait.Items.AddRange(new object[] { "Automatic, a third of a block up to 3 ms", "1 ms", "2 ms", "3 ms", "4 ms", "5 ms" });
+        cmbWait.AccessibleName = "Wait budget";
+        cmbWait.AccessibleDescription = "Automatic keeps the rule SoundSetup has always used: a third of a block, up to 3 ms. A number you set is used as it is, but never more than half of a block. Up and down change it, and it takes effect at once.";
+        cmbWait.SelectedIndexChanged += (s2, e2) =>
+        {
+            if (loadingWait) return;
+            int want = cmbWait.SelectedIndex;
+            string? err = Vst.SetWaitSetting(want);
+            if (err != null) { Say(err); return; }
+            /* 1.7.3.48: only the short confirmation here. The filter applies a change in about half a second and the published
+               figures refresh every two, so speaking the sentence now would always speak the "not picked up yet" form and
+               nothing would correct it. The sentence is spoken from Poll once the filter's own reading matches, and the two
+               are never spoken back to back, because two notifications in a row cut each other off. */
+            Say(want == Vst.WaitAuto ? "Wait budget automatic." : "Wait budget " + want + (want == 1 ? " millisecond." : " milliseconds."));
+            pendingWaitSay = true; pendingWaitAt = Environment.TickCount64;
+            Poll(true);
+        };
+        waitRow.Controls.Add(lblWaitName); waitRow.Controls.Add(cmbWait);
+        t.Controls.Add(waitRow);
+        lblWait.AutoSize = true; lblWait.MaximumSize = new Size(600, 0); lblWait.TabIndex = tab++; lblWait.AccessibleName = "Wait budget in use";
+        t.Controls.Add(lblWait);
         /* 1.7.3.47: the share that went through unprocessed, on its own line: it is not chain latency, and it changes
            every two seconds, so it must not be read out as part of the latency sentence. */
         lblBlocks.AutoSize = true; lblBlocks.MaximumSize = new Size(600, 0); lblBlocks.TabIndex = tab++; lblBlocks.AccessibleName = "Blocks through the plugins";
@@ -252,6 +282,24 @@ public sealed class VstForm : Form
             : "Chain: " + running + (running == 1 ? " plugin" : " plugins") + ". Latency " + totalSamples + " samples (" + totalMs.ToString("0.0") + " ms) at " + (rate / 1000.0).ToString("0.0#") + " kHz.";
         /* 1.7.3.47: and what the plugins actually managed, in the same sentence diagnose prints. He could not see the
            share of blocks that went through unprocessed, and that is what he was hearing. */
+        int waitSet = Vst.WaitSetting();
+        loadingWait = true;
+        int wantIndex = waitSet == Vst.WaitAuto ? 0 : Math.Clamp(waitSet, Vst.WaitMinMs, Vst.WaitMaxMs);
+        if (cmbWait.SelectedIndex != wantIndex) cmbWait.SelectedIndex = wantIndex;
+        loadingWait = false;
+        int waitInUseSet = Vst.WaitSettingInUse();
+        lblWait.Text = chain.Length == 0 ? "" : Vst.WaitSentence(waitSet, Vst.WaitMsInUse(), Vst.RunningSlots(), waitInUseSet);
+        /* 1.7.3.48: now that the filter's own reading is the value he set, say what is really in force. Said once, and only
+           when it is the settled sentence. The 15 s bound is for the case where it never settles (VST off, no chain): he
+           has had the confirmation, and a sentence arriving much later would be a surprise. */
+        /* 1.7.3.48: the bound is checked before the chain guard, or it would never run in the case it exists for: a budget
+           set while there is no chain, and a plugin added inside the same window, would speak minutes later. */
+        if (pendingWaitSay && Environment.TickCount64 - pendingWaitAt > 15000) pendingWaitSay = false;
+        if (pendingWaitSay && chain.Length > 0)
+        {
+            bool settled = waitInUseSet == waitSet;
+            if (settled) { Say(lblWait.Text); pendingWaitSay = false; }
+        }
         Vst.LiveCounts(out long blocksThrough, out long blocksUnprocessed);
         lblBlocks.Text = chain.Length == 0 ? "" : Vst.BlockSentence(blocksThrough, blocksUnprocessed);
         Vst.LiveAnswerTimes(out long[] ap50, out long[] ap99, out long[] amiss, out long[] alate, out long[] abusy);

@@ -236,6 +236,7 @@ struct Snap {
     DWORD endpointOff;   // 1 = this microphone is not the active one: pass sound through untouched (1.5.8)
     DWORD profileUsed;   // 1 = settings came from this microphone's own profile key (1.5.8)
     DWORD vstOn;         // 1.6.0: send the sound through MicTuneVstHost.exe (off by default)
+    DWORD waitMs;        // 1.7.3.48: the wait budget he set, already clamped by mmchain_wait_ms (0 = automatic)
 };
 static void LoadSnapFrom(const wchar_t* key, Snap* s) {
     memset(s, 0, sizeof *s);
@@ -383,11 +384,15 @@ public:
         }
         LoadSnapFrom(key, s);
         s->vstOn = ReadApoDword(L"VstHostOn", 0) == 1;
+        /* 1.7.3.48: the wait budget he can set. Read as a signed int so an absent value (-1) and a zero both come out as
+           automatic, and clamped here rather than in the app: the registry is writable by anything. */
+        s->waitMs = (DWORD)mmchain_wait_ms(ReadApoDword(L"VstWaitMs", 0xFFFFFFFFu));
         s->endpointOff = 0; s->profileUsed = key == OWNAPO_KEY ? 0 : 1;
     }
     void ApplyFields(const Snap& sn) {
         m_safeMode = sn.safe != 0; m_params = sn.params; m_set = sn.set; m_chainOn = sn.chainOn != 0; m_mono = sn.mono != 0;
         m_wl = sn.wl; m_wr = sn.wr; m_demo = sn.demo; m_endpointOff = sn.endpointOff != 0; m_profileUsed = sn.profileUsed != 0;
+        m_waitMs = sn.waitMs;
     }
     // Live reload: a worker thread (never the sound thread) re-reads the registry twice a second; when something changed it publishes the new
     // settings, and the sound thread picks them up at the start of its next block (seqlock: an odd number means "being written").
@@ -469,6 +474,17 @@ public:
                     _snwprintf(nm, 40, L"LiveVstLateSlot%d", i + 1); LiveSet(nm, dLate);
                     _snwprintf(nm, 40, L"LiveVstBusySlot%d", i + 1); LiveSet(nm, dBusy);
                 }
+                /* 1.7.3.48: the budget really in use, and how many slots it was shared between, so the window can name the
+                   split for the setting he has instead of a sentence that would go stale. */
+
+            }
+            /* 1.7.3.48: the budget in force, published every two seconds rather than with the ten-second figures. The window
+               polls once a second and the filter applies a change in about half a second, so a ten-second figure told him a
+               change had not been picked up long after it had. */
+            if ((ticks % 4) == 0 && m_vstOn && !m_endpointOff) {
+                LiveSet(L"LiveVstWaitMsEff", m_waitEff);
+                LiveSet(L"LiveVstWaitMsSet", m_waitMs);
+                LiveSet(L"LiveVstRunning", m_running);
             }
             if ((++ticks % 4) == 0 && m_blocks && !m_endpointOff) {  // only the active microphone reports, so two installed filters never fight over the Live values  // every ~2 s, off the sound thread
                 LiveSet(L"LiveBlocks", m_blocks); LiveSet(L"LivePeakInX1000", (DWORD)(m_peakIn * 1000)); LiveSet(L"LivePeakOutX1000", (DWORD)(m_peakOut * 1000)); LiveSet(L"LiveFallbacks", m_fallbacks);
@@ -496,6 +512,7 @@ public:
         }
         VstState(0);
         if (m_vstOn && !m_endpointOff) LiveSet(L"LiveVstWarm", 0);   /* 1.7.3.46: the hosts are closed now, so the warm state must not be left showing */
+        LiveSet(L"LiveVstWaitMsEff", 0); LiveSet(L"LiveVstWaitMsSet", 0); LiveSet(L"LiveVstRunning", 0);   /* 1.7.3.48: no chain, no figures */
         VstCloseAll();
         if (m_workerDone) SetEvent(m_workerDone);   // 1.7.3.40: the last thing the worker does
     }
@@ -530,6 +547,12 @@ public:
     VstSlotState m_vst[4];
     volatile LONG m_vstBusy = 0;
     bool m_vstOn = false;
+    /* 1.7.3.48: the wait budget in force. m_waitMs is what he set (0 = automatic), written by the worker; m_waitEff and
+       m_running are written by the sound thread once a block and published by the worker, the same way as the peak
+       levels, so the window and diagnose can say what is really in use and how it is shared out. */
+    DWORD m_waitMs = MMCHAIN_WAIT_AUTO;
+    volatile DWORD m_waitEff = 0;
+    volatile DWORD m_running = 0;
     /* 1.7.3.40: the chain's order is published as ONE 32-bit word, one byte per place (slot 1..4, zero ends it), so the
        sound thread reads a whole order with a single atomic load. Before this the worker rewrote an int array every step
        while the sound thread walked it, and a block could be run in a half-updated order or through a slot twice: that is
@@ -1482,11 +1505,19 @@ public:
                    so one plugin in a four-place chain gets the whole budget instead of a quarter of it. */
                 int live = 0;
                 for (int k = 0; k < slots; k++) { int i = order[k]; live += mmguard_with(&m_vst[i].ready, &m_vst[i].busy, SlotRunning, &m_vst[i]); }
+                /* 1.7.3.48: with nothing running the figures must go back to zero, or the window goes on saying "so 3.0 ms
+                   now" and naming a split for slots that are not running. */
+                if (live == 0) { m_waitEff = 0; m_running = 0; }
                 if (live > 0) {
                     /* 1.7.3.44: the budget is clamp(period / 3, 1 ms, 3 ms) instead of a fixed 1 ms, so a stereo plugin
                        under load answers inside it. Never more than 3 ms, and never more than max(1 ms, period / 3).
                        Tested as a property over every block size and rate in chain_logic_test.c. */
-                    LONGLONG t0 = QpcNow(), budget = mmchain_budget(QpcFreq(), mmvl_budget_ms(frames, (int)(m_rate > 0 ? m_rate : 48000)));   // 1.7.3.41: tested in chain_logic_test.c
+                    /* 1.7.3.48: the budget in force: his value, never above half the block period, or today's rule when it
+                       is automatic. Two plain stores so the worker can publish what was really used and how it is shared. */
+                    int waitMs = mmvl_budget_ms_set(frames, (int)(m_rate > 0 ? m_rate : 48000), (int)m_waitMs);
+                    m_waitEff = (DWORD)waitMs;
+                    m_running = (DWORD)live;
+                    LONGLONG t0 = QpcNow(), budget = mmchain_budget(QpcFreq(), waitMs);   // 1.7.3.41: tested in chain_logic_test.c
                     /* 1.7.3.47: ticks -> microseconds as a multiply per slot. The division that builds the reciprocal is
                        paid once per block, on the block that has slots running, not once per slot. */
                     unsigned long long usPerUs = ((unsigned long long)1000000 << 32) / (unsigned long long)(QpcFreq() > 0 ? QpcFreq() : 10000000);

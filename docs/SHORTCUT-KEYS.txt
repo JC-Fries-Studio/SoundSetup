@@ -1,4 +1,4 @@
-SoundSetup 1.7.3.47 - shortcut keys (main window; press Alt plus the letter)
+SoundSetup 1.7.3.48 - shortcut keys (main window; press Alt plus the letter)
 
 Ctrl+Alt+M   Turn mono on or off, only while a SoundSetup window is focused (beep: high on, low off). No longer works from other apps (1.6.2)
 Ctrl+Alt+F10 Mute or unmute the microphone chosen in SoundSetup (not the Windows default one), from any program (new in 1.7.1.0, EXPERIMENTAL; SoundSetup must be running, hidden in the tray is fine). Spoken: Mic muted / Mic on. The key is changed in the Keyboard shortcuts window (Alt+0), the only place keys are set since 1.7.3.12.

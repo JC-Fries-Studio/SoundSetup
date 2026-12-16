@@ -38,6 +38,45 @@ function MissText([long]$n, [long]$late, [long]$busy) {
     if ($late -le 0) { return (', ' + (N0 $n) + ' blocks missed, all of them because the plugin was still working on the previous block') }
     return (', ' + (N0 $n) + ' blocks missed, ' + (N0 $late) + ' overran the deadline and ' + (N0 $busy) + ' were still working on the previous block')
 }
+function Ms1([long]$tenths) {
+    return (([string][math]::Floor($tenths / 10)) + '.' + ([string]($tenths % 10)) + ' ms')
+}
+# 1.7.3.48: the wait budget in force and how the filter shares it out. The same sentences the VST window shows, built here
+# from the same numbers; the wording is kept short because it is spoken in the window, and the full explanation is in the
+# README. The clamp is the filter's own (apo/mm_vst_chain.h mmchain_wait_ms): every value above five is five, including a
+# DWORD that would read as a negative number, and only a zero or a missing value is automatic.
+function WaitFromRaw($v) {
+    if ($v -eq $null) { return 0 }
+    $u = [long]$v
+    if ($u -lt 0) { $u = $u + 4294967296 }
+    if ($u -eq 0 -or $u -eq 4294967295) { return 0 }
+    if ($u -gt 5) { return 5 }
+    return [int]$u
+}
+function SplitText([long]$all, [int]$running) {
+    if ($running -le 0) { return '' }
+    if ($running -eq 1) { return (' One plugin gets the whole ' + (Ms1 $all) + '.') }
+    if ($running -eq 2) { $n = 'Two' } elseif ($running -eq 3) { $n = 'Three' } elseif ($running -eq 4) { $n = 'Four' } else { $n = [string]$running }
+    return (' ' + $n + ' plugins share it, ' + (Ms1 ([long][math]::Floor($all / $running))) + ' each; the last can have up to ' + (Ms1 $all) + '.')
+}
+function WaitSentence([int]$set, [int]$inUse, [int]$running, [int]$inUseSet) {
+    if ($inUseSet -lt 0) {
+        if ($set -eq 0) { return 'Wait budget: automatic, a third of a block up to 3 ms. The filter has not reported the value it is using yet.' }
+        return ('Wait budget: ' + $set + ' ms, set by you. The filter has not reported the value it is using yet.')
+    }
+    if ($running -le 0) {
+        if ($set -eq 0) { return 'Wait budget: automatic. No plugin is running.' }
+        return ('Wait budget: ' + $set + ' ms, set by you. No plugin is running.')
+    }
+    if ($inUseSet -ne $set) {
+        if ($set -eq 0) { return ('Wait budget: automatic. Not picked up yet; still using ' + (Ms1 ([long]$inUse * 10)) + '.') }
+        return ('Wait budget: ' + $set + ' ms. Not picked up yet; still using ' + (Ms1 ([long]$inUse * 10)) + '.')
+    }
+    if ($set -eq 0) { $head = ('Wait budget: automatic, ' + (Ms1 ([long]$inUse * 10)) + ' now.') }
+    elseif ($inUse -eq $set) { $head = ('Wait budget: ' + $set + ' ms, in use.') }
+    else { $head = ('Wait budget: ' + $set + ' ms set, using ' + (Ms1 ([long]$inUse * 10)) + ': half a block, with a 1 ms minimum.') }
+    return ($head + (SplitText ([long]$inUse * 10) $running))
+}
 function RegVals([string]$path) {
     if (-not (Test-Path $path)) { Say ('MISSING: ' + $path); return }
     Say ('KEY: ' + $path)
@@ -195,6 +234,11 @@ Try-Do 'vst' {
     # 1.7.3.43: 5 is the give-up that does not try again, and 3 is only the pause between tries now. The old text said a
     # new try always follows, which stopped being true the moment the filter gave up for good.
     Say ('LiveVstState (0 off, 1 a slot is running, 3 a slot stopped and a new try follows (3 s, then 30 s after six in a row), 4 a slot could not start, 5 a slot stopped for good: its VST host crashed three times without a minute of clean running between them, 6 the host for a slot could not run at all, usually because it is from another build of SoundSetup than the filter; unticking and reticking the slot, choosing the plugin again, or Try again clears either, and a mismatch needs Setup run again): ' + $o.LiveVstState + '   (the share of blocks that went through unprocessed is on its own line below)')
+    # 1.7.3.48: the wait budget he can set, what the filter is really using, and how it is shared out between the slots.
+    $wset = WaitFromRaw $o.VstWaitMs
+    $wsetlive = -1
+    if ($o.LiveVstWaitMsSet -ne $null) { $wsetlive = [int](Unsigned32 $o.LiveVstWaitMsSet) }
+    Say (WaitSentence $wset (Unsigned32 $o.LiveVstWaitMsEff) (Unsigned32 $o.LiveVstRunning) $wsetlive)
     # 1.7.3.47: how many blocks went through unprocessed, in the same sentence the VST window shows on its status line.
     # Integer tenths, so it reads the same everywhere: 27939 of 1254484 is 2.2 percent, rounded down.
     $bl = 0; $ms = 0
