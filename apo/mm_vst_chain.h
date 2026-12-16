@@ -45,6 +45,11 @@ static int mmchain_verdict(int q, int got, unsigned missesBefore) {
     return missesBefore > 0 ? MMCHAIN_RESYNC : MMCHAIN_USED;
 }
 
+/* 1.7.3.47: how many counts arrived since the last publish, so a figure shown under "last ten seconds" is that window
+   and not the life of the slot. A counter that went backwards means the slot was reopened (the client is zeroed when a
+   slot opens), so the window starts again from what it has now instead of underflowing to a huge number. */
+static unsigned mmchain_delta(unsigned now, unsigned before) { return now >= before ? now - before : now; }
+
 /* 1.7.3.43: a plugin that kills its host is contained by the host being a process of its own, but the retry ladder had no
    end: a plugin that faults every time it was loaded was started again every three seconds for ever (his Leet Delay did
    this about thirteen times in two minutes, and nothing told him). The host's own "two crashes in a row" block cannot

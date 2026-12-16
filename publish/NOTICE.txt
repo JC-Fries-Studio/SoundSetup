@@ -1,4 +1,4 @@
-SoundSetup 1.7.3.46 - NOTICE
+SoundSetup 1.7.3.47 - NOTICE
 
 1. SoundSetup microphone filter (MicTuneAPO.dll)
 MicTuneAPO.dll is SoundSetup's own audio processing object for the Windows audio engine, written for SoundSetup by JC Fries Studio, 2026. It is written against Microsoft's audio processing object documentation and samples: the IAudioProcessingObject, IAudioProcessingObjectRT, IAudioProcessingObjectConfiguration and IAudioSystemEffects2 interfaces, and the COM aggregation rules an audio processing object is created under. It contains no code from another audio processing object project.

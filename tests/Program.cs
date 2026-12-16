@@ -241,7 +241,7 @@ Check(cfg.Contains(ApoSetup.ConfigVersionTag), "config has version tag");
     Check(!form.Contains("Task.Run("), "the window never runs audio work on the thread pool");
     var proj = File.ReadAllText(Path.Combine(src, "MicTune.csproj"));
     Check(proj.Contains("<PublishTrimmed>false</PublishTrimmed>") && proj.Contains("<BuiltInComInteropSupport>true</BuiltInComInteropSupport>") && !proj.Contains("<PublishAot>true"), "publish keeps COM interop (no trimming, no AOT)");
-    Check(proj.Contains("<Version>1.7.3.46</Version>") && proj.Contains("<FileVersion>1.7.3.46</FileVersion>"), "version 1.7.3.46");
+    Check(proj.Contains("<Version>1.7.3.47</Version>") && proj.Contains("<FileVersion>1.7.3.47</FileVersion>"), "version 1.7.3.47");
     Check(proj.Contains("<SelfContained>true</SelfContained>") && proj.Contains("<PublishTrimmed>false</PublishTrimmed>") && proj.Contains("<PublishAot>false</PublishAot>"), "1.6.2: self-contained, never trimmed or AOT");
     { var nsi = File.ReadAllText(Path.Combine(src, "..", "installer", "MicTune.nsi")); Check(!nsi.Contains("CheckDotnet") && !nsi.Contains("DOTNET_URL"), "Setup does not ask for .NET"); Check(!nsi.Contains("SecStartup") && !nsi.Contains("WriteRegStr HKCU \"${RUNKEY}\"") && nsi.Contains("RemoveStartupEntries") && nsi.Contains("EnumRegKey $R1 HKU"), "1.7.1.0: Setup has no startup page and never writes a Run entry; the uninstaller removes it"); 
       int rse = nsi.IndexOf("!macro RSE un"); string rseBody = nsi.Substring(rse, nsi.IndexOf("!macroend", rse) - rse);
@@ -576,7 +576,7 @@ string FindUp(string name) { var d = new DirectoryInfo(AppContext.BaseDirectory)
         Check(readme.Contains("INSTALLING OVER MONO MIC OR MICTUNE") && readme.Contains("Since 1.7.3.15 the program lives in C:\\Program Files\\SoundSetup") && readme.Contains("reads the old folder from the uninstall entry") && readme.Contains("You keep one app") && readme.Contains("keeps that folder and does not move it"), "1.7.3.10: the Read me explains the rename and what Setup does to the old MicTune install, including the move to the new folder");
         Check(readme.Contains("C:\\ProgramData\\SoundSetup") && readme.Contains("C:\\ProgramData\\MicTune"), "1.7.3.30: the Read me names both log folders: the app's health log in ProgramData\\SoundSetup and the filter's own log in ProgramData\\MicTune");
         string keys = File.ReadAllText(Path.Combine(FindUp("src"), "..", "docs", "SHORTCUT-KEYS.txt"));
-        Check(keys.Contains("SoundSetup 1.7.3.46 - shortcut keys") && keys.Contains("Alt+0        Keyboard shortcuts") && keys.Contains("Win+F3       Louder") && keys.Contains("Ctrl+Win+F3  Louder") && keys.Contains("Ctrl+Alt+F10 Mute or unmute the microphone chosen in SoundSetup") && keys.Contains("a function key (F1 to F24) on its own"), "1.7.3.10: the shortcut keys list is current: the volume keys, the mute key, the Keyboard shortcuts window and the recording rule");
+        Check(keys.Contains("SoundSetup 1.7.3.47 - shortcut keys") && keys.Contains("Alt+0        Keyboard shortcuts") && keys.Contains("Win+F3       Louder") && keys.Contains("Ctrl+Win+F3  Louder") && keys.Contains("Ctrl+Alt+F10 Mute or unmute the microphone chosen in SoundSetup") && keys.Contains("a function key (F1 to F24) on its own"), "1.7.3.10: the shortcut keys list is current: the volume keys, the mute key, the Keyboard shortcuts window and the recording rule");
         string diag = File.ReadAllText(Path.Combine(FindUp("src"), "..", "publish", "diagnose.ps1"));
         /* 1.7.3.31: the app moved its own health log to ProgramData\SoundSetup in 1.7.3.30, so diagnose has to read two
            folders now: the filter's and the VST host's logs are still in MicTune, and the app's health log is in
@@ -1092,7 +1092,7 @@ Check(OwnApo.HasEqualizerApo(new[] { "x", "{eacd2258-fcac-4ff4-b36d-419e924a6d79
         Check(brs20.Contains("-DOUTFILE=\"$OUT/SoundSetup-$V-Setup.exe\"") && brs20.Contains("sha256sum \"SoundSetup-$V-Setup.exe\" > \"SoundSetup-$V-Setup.exe.sha256\"") && !brs20.Contains("MicTune-$V-Setup"), "1.7.3.20: the build writes SoundSetup-<version>-Setup.exe and its checksum, and nothing under the old name");
         Check(nsi2.Contains("!define OUTFILE \"SoundSetup-${VERSION}-Setup.exe\""), "1.7.3.20: the installer's own default output name is the SoundSetup one");
         string readme20 = File.ReadAllText(Path.Combine(FindUp("installer"), "..", "publish", "README.txt"));
-        Check(readme20.Contains("Run SoundSetup-1.7.3.46-Setup.exe.") && !readme20.Contains("MicTune-1.7.3.46-Setup.exe"), "1.7.3.20: the Read me tells him to run the SoundSetup Setup");
+        Check(readme20.Contains("Run SoundSetup-1.7.3.47-Setup.exe.") && !readme20.Contains("MicTune-1.7.3.46-Setup.exe"), "1.7.3.20: the Read me tells him to run the SoundSetup Setup");
     }
 
     // 1.7.3.21: the mute hotkey mutes the microphone chosen in the app, not the Windows default recording device.
@@ -2199,17 +2199,17 @@ if (Environment.GetEnvironmentVariable("MICTUNE_DUMP") is string dumpDir && dump
     string nsi = File.ReadAllText(Path.Combine(root, "..", "installer", "MicTune.nsi"));
     string csproj = File.ReadAllText(Path.Combine(root, "..", "src", "MicTune.csproj"));
     string cpp = File.ReadAllText(Path.Combine(root, "MicTuneAPO.cpp"));
-    string notes = Path.Combine(root, "..", "releases", "RELEASE-NOTES-1.7.3.46.md");
-    Check(br.Contains("V=1.7.3.46") && nsi.Contains("!define VERSION \"1.7.3.46\"") && csproj.Contains("<Version>1.7.3.46</Version>") &&
-          csproj.Contains("<AssemblyVersion>1.7.3.46</AssemblyVersion>") && csproj.Contains("<FileVersion>1.7.3.46</FileVersion>") &&
+    string notes = Path.Combine(root, "..", "releases", "RELEASE-NOTES-1.7.3.47.md");
+    Check(br.Contains("V=1.7.3.47") && nsi.Contains("!define VERSION \"1.7.3.47\"") && csproj.Contains("<Version>1.7.3.47</Version>") &&
+          csproj.Contains("<AssemblyVersion>1.7.3.47</AssemblyVersion>") && csproj.Contains("<FileVersion>1.7.3.47</FileVersion>") &&
           cpp.Contains("#define MT_FILTER_VERSION MM_BUILD_VERSION_W") && File.Exists(notes) &&
-          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("\"1.7.3.46\"") &&
-          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("L\"1.7.3.46\"") &&
+          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("\"1.7.3.47\"") &&
+          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("L\"1.7.3.47\"") &&
           File.ReadAllText(Path.Combine(root, "MicTuneVstHost.c")).Contains("MM_BUILD_VERSION") &&
-          File.ReadAllText(Path.Combine(root, "..", "publish", "NOTICE.txt")).StartsWith("SoundSetup 1.7.3.46 - NOTICE") &&
-          File.ReadAllText(Path.Combine(root, "..", "publish", "README.txt")).StartsWith("SoundSetup 1.7.3.46, by") &&
-          File.ReadAllText(Path.Combine(root, "..", "docs", "SHORTCUT-KEYS.txt")).StartsWith("SoundSetup 1.7.3.46 - shortcut keys"),
-        "1.7.3.46: the build script, the installer, the project and the filter all say 1.7.3.46, the release notes exist, and so do the three files the packages ship (NOTICE, README, shortcut keys)");
+          File.ReadAllText(Path.Combine(root, "..", "publish", "NOTICE.txt")).StartsWith("SoundSetup 1.7.3.47 - NOTICE") &&
+          File.ReadAllText(Path.Combine(root, "..", "publish", "README.txt")).StartsWith("SoundSetup 1.7.3.47, by") &&
+          File.ReadAllText(Path.Combine(root, "..", "docs", "SHORTCUT-KEYS.txt")).StartsWith("SoundSetup 1.7.3.47 - shortcut keys"),
+        "1.7.3.47: the build script, the installer, the project and the filter all say 1.7.3.47, the release notes exist, and so do the three files the packages ship (NOTICE, README, shortcut keys)");
 }
 
 // 1.7.3.43: the portable package has the 32-bit host too. It was copied into dist/SoundSetup but left out of the zip, so
@@ -2250,6 +2250,97 @@ if (Environment.GetEnvironmentVariable("MICTUNE_DUMP") is string dumpDir && dump
         "1.7.3.46: a re-lock on the same format keeps the worker and its hosts instead of reloading every plugin");
     Check(apo46.Contains("if (m_vstOn && !m_endpointOff) {") && apo46.Contains("LiveSet(L\"LiveVstWarm\", m_warmState ? 1 : 0);"),
         "1.7.3.46: the warm state is published only by the active microphone with VST on, like the heartbeat, so two installed filters cannot overwrite each other");
+}
+
+// 1.7.3.47: the answer-time measurement. The bucket arithmetic is a property test in chain_logic_test.c; these entries
+// only keep the wiring from drifting away from it: the filter counts each answered block, the worker publishes the
+// per-slot figures, and diagnose prints them as a sentence.
+{
+    string apo47 = File.ReadAllText(Path.Combine(FindUp("apo"), "MicTuneAPO.cpp"));
+    string dg47 = File.ReadAllText(Path.Combine(FindUp("publish"), "diagnose.ps1"));
+    string st47 = File.ReadAllText(Path.Combine(FindUp("apo"), "mm_vst_stats.h"));
+    string cl47 = File.ReadAllText(Path.Combine(FindUp("tests-linux"), "chain_logic_test.c"));
+    Check(apo47.Contains("#include \"mm_vst_stats.h\"") && apo47.Contains("mmvs_add(&v.ans, us)") && apo47.Contains("LiveVstP50Slot%d") && apo47.Contains("LiveVstP99Slot%d"),
+        "1.7.3.47: the filter counts every answered block into the per-slot histogram and publishes the percentiles");
+    Check(cl47.Contains("#include \"../apo/mm_vst_stats.h\"") && cl47.Contains("1.7.3.47 property"),
+        "1.7.3.47: the bucket arithmetic is driven as a property by the C test, not only asserted as text");
+    Check(st47.Contains("APPROXIMATE") && st47.Contains("MMVS_BUCKETS 32") && dg47.Contains("LiveVstP50Slot1") && dg47.Contains("approximate"),
+        "1.7.3.47: the figures are approximate by construction and diagnose says so");
+
+    /* 1.7.3.47, item 2: the sentence that says how many blocks went through unprocessed. This is a real test of the
+       wording and the arithmetic, not a source check: the same function builds the window's sentence and diagnose's. */
+    string vst47 = File.ReadAllText(Path.Combine(FindUp("src"), "Vst.cs"));
+    string vf47 = File.ReadAllText(Path.Combine(FindUp("src"), "VstForm.cs"));
+    /* These assert the rendered text, exactly, because the words are the deliverable. */
+    Check(Vst.BlockSentence(0, 0) == "No blocks have gone through the plugins yet.",
+        "1.7.3.47: with nothing measured the sentence says so instead of printing 0 of 0");
+    Check(Vst.BlockSentence(1254484, 27939) == "Of 1,254,484 blocks through the plugins, 27,939, 2.2 percent, went through unprocessed because a plugin did not answer in time, which can be heard as roughness in the sound.",
+        "1.7.3.47: his own figures, 27939 of 1254484, render word for word as the reviewed sentence");
+    Check(Vst.BlockSentence(1000000, 1000) == "Of 1,000,000 blocks through the plugins, 1,000, 0.1 percent, went through unprocessed because a plugin did not answer in time, which is normally not audible.",
+        "1.7.3.47: a tenth of a percent renders as a plain fact, not as an error");
+    Check(Vst.BlockSentence(1000000, 1) == "Of 1,000,000 blocks through the plugins, 1, less than 0.1 percent, went through unprocessed because a plugin did not answer in time, which is normally not audible.",
+        "1.7.3.47: one miss in a million renders as less than 0.1 percent, not as 0.0");
+    Check(Vst.BlockSentence(1000, 30) == "Of 1,000 blocks through the plugins, 30, 3.0 percent, went through unprocessed because a plugin did not answer in time, which can be heard as roughness in the sound.",
+        "1.7.3.47: three percent renders as roughness at the same words as his own figures");
+    Check(Vst.BlockSentence(1000, 120) == "Of 1,000 blocks through the plugins, 120, 12.0 percent, went through unprocessed because a plugin did not answer in time, which is a lot of the sound and means the plugin is too heavy for the block size this app runs.",
+        "1.7.3.47: twelve percent says a lot of the sound, never most of it, which would be false at five percent");
+    Check(Vst.BlockSentence(1000, 600) == "Of 1,000 blocks through the plugins, 600, 60.0 percent, went through unprocessed because a plugin did not answer in time, which is a lot of the sound and means the plugin is too heavy for the block size this app runs.",
+        "1.7.3.47: a majority share says the plugin is too heavy for the block size this app runs, at the same words");
+    Check(!Vst.BlockSentence(1000, 60).Contains("most of the sound") && !Vst.BlockSentence(1000, 600).Contains("most of the sound"),
+        "1.7.3.47: the words most of the sound never appear, at five percent or at sixty");
+    Check(Vst.BlockSentence(1000000, 0) == "None of the 1,000,000 blocks went through unprocessed.",
+        "1.7.3.47: with no misses at all the sentence says none of them, instead of leading with a zero");
+    Check(!Vst.BlockSentence(1000, 30).Contains(". ") && Vst.BlockSentence(1000, 120).EndsWith(".")
+          && !Vst.BlockSentence(1000000, 1000).Contains(". ") && !Vst.BlockSentence(1254484, 27939).Contains(". "),
+        "1.7.3.47: it is one sentence at every share, not two sentences joined");
+    /* The DWORD past 2^31: the count arrives negative, and the sentence must still read as a count, not as none yet. */
+    long bigBlocks = Vst.AsUint(unchecked((int)3000000000u));
+    Check(bigBlocks == 3000000000L && Vst.BlockSentence(bigBlocks, 66000000L).StartsWith("Of 3,000,000,000 blocks through the plugins, 66,000,000, 2.2 percent,"),
+        "1.7.3.47: a count past 2^31 is read as unsigned, so a running counter never reads as none yet");
+    Check(vst47.Contains("blocks = AsUint(b)") && vst47.Contains("misses = AsUint(m)"),
+        "1.7.3.47 (source check): the live reader decodes both published counts through AsUint");
+    Check(vst47.Contains("public static string BlockSentence") && vf47.Contains("Vst.BlockSentence(blocksThrough, blocksUnprocessed)")
+          && dg47.Contains("went through unprocessed because a plugin did not answer in time"),
+        "1.7.3.47: the VST window and diagnose print the same sentence, and the window builds it from the one function");
+    Check(vf47.Contains("lblBlocks.AccessibleName = \"Blocks through the plugins\"") && vf47.Contains("lblBlocks.Text = chain.Length == 0 ? \"\" : Vst.BlockSentence(")
+          && !vf47.Contains("lblTotal.Text += \" \" + Vst.BlockSentence"),
+        "1.7.3.47: the blocks sentence has its own line and its own name, so it is not read out as chain latency");
+    Check(dg47.Contains("which is a lot of the sound") && dg47.Contains("None of the ") && dg47.Contains("function MissText")
+          && dg47.Contains("InvariantCulture") && !dg47.Contains("most of the sound"),
+        "1.7.3.47: diagnose carries the same wording, the same healthy case, the miss split, and the invariant culture");
+
+    /* 1.7.3.47, item 1: the answer times as he reads them. The open top bucket is not a number. */
+    Check(Vst.MsText(549) == "0.5 ms" && Vst.MsText(6034) == "6.0 ms" && Vst.MsText(12000) == "12.0 ms",
+        "1.7.3.47: an answer time inside a real bucket renders as a number of milliseconds");
+    Check(Vst.MsText(Vst.AnswerOverTop) == "20 ms or more" && Vst.MsText(4294967295L) == "20 ms or more",
+        "1.7.3.47: the open top bucket renders as 20 ms or more, never as a number of milliseconds");
+    Check(Vst.AnswerSentence(new long[] { 549, 0, 0, 0 }, new long[] { 6034, 0, 0, 0 }, new long[] { 0, 0, 0, 0 }, new long[] { 0, 0, 0, 0 }, new long[] { 0, 0, 0, 0 })
+          == "Answer times, last ten seconds, approximate: slot 1: about 0.5 ms for half the blocks, 6.0 ms for 99 percent of them.",
+        "1.7.3.47: the answer times render as one sentence per slot that has been measured");
+    Check(Vst.AnswerSentence(new long[] { 549, 0, 0, 0 }, new long[] { Vst.AnswerOverTop, 0, 0, 0 }, new long[] { 0, 0, 0, 0 }, new long[] { 0, 0, 0, 0 }, new long[] { 0, 0, 0, 0 })
+          .Contains("about 0.5 ms for half the blocks, 20 ms or more for 99 percent of them"),
+        "1.7.3.47: a slot whose 99th percentile fell in the open bucket says 20 ms or more in the sentence");
+    Check(Vst.AnswerSentence(new long[] { 0, 0, 0, 0 }, new long[] { 0, 0, 0, 0 }, new long[] { 0, 0, 0, 0 }, new long[] { 0, 0, 0, 0 }, new long[] { 0, 0, 0, 0 })
+          == "Answer times: nothing measured yet. They are published every ten seconds while the chain is on and an app is using the microphone.",
+        "1.7.3.47: with nothing measured the answer times say so and say when they arrive");
+    /* 1.7.3.47: the misses are the window's own, split into the two things the chain tells apart. */
+    Check(Vst.AnswerSentence(new long[] { 549, 0, 0, 0 }, new long[] { 6034, 0, 0, 0 }, new long[] { 27, 0, 0, 0 }, new long[] { 20, 0, 0, 0 }, new long[] { 7, 0, 0, 0 })
+          == "Answer times, last ten seconds, approximate: slot 1: about 0.5 ms for half the blocks, 6.0 ms for 99 percent of them, 27 blocks missed, 20 overran the deadline and 7 were still working on the previous block.",
+        "1.7.3.47: the misses in the window say how many overran the deadline and how many found the plugin still busy");
+    Check(Vst.AnswerSentence(new long[] { 549, 0, 0, 0 }, new long[] { 6034, 0, 0, 0 }, new long[] { 9, 0, 0, 0 }, new long[] { 9, 0, 0, 0 }, new long[] { 0, 0, 0, 0 })
+          .EndsWith(", 9 blocks missed, all of them overran the deadline."),
+        "1.7.3.47: when every miss was a late answer the sentence says so, without a second number");
+    Check(Vst.AnswerSentence(new long[] { 549, 0, 0, 0 }, new long[] { 6034, 0, 0, 0 }, new long[] { 9, 0, 0, 0 }, new long[] { 0, 0, 0, 0 }, new long[] { 9, 0, 0, 0 })
+          .EndsWith(", 9 blocks missed, all of them because the plugin was still working on the previous block."),
+        "1.7.3.47: when every miss was a busy host the sentence says that instead, which is the worse of the two");
+    Check(Vst.AnswerSentence(new long[] { 549, 0, 0, 0 }, new long[] { 6034, 0, 0, 0 }, new long[] { 9, 0, 0, 0 }, new long[] { 2, 0, 0, 0 }, new long[] { 3, 0, 0, 0 })
+          .EndsWith(", 9 blocks missed."),
+        "1.7.3.47: a split that does not add up to the total is not printed, so the sentence cannot contradict itself");
+    /* 1.7.3.47: the same rounding in both places. 1.25 ms used to print 1.2 in diagnose and 1.3 in the window. */
+    Check(Vst.MsText(1250) == "1.3 ms" && Vst.MsText(1249) == "1.2 ms" && Vst.MsText(1350) == "1.4 ms",
+        "1.7.3.47: a time on a half tenth of a millisecond rounds up in both places, not to even in one of them");
+    Check(vf47.Contains("Vst.AnswerSentence(") && dg47.Contains("Answer times, last ten seconds, approximate:") && dg47.Contains("MsText"),
+        "1.7.3.47: the window and diagnose print the answer times in the same words");
 }
 
 Console.WriteLine(fail == 0 ? "ALL PASSED" : fail + " FAILED");

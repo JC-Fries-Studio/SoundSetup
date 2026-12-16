@@ -1,4 +1,4 @@
-SoundSetup 1.7.3.46, by JC Fries Studio
+SoundSetup 1.7.3.47, by JC Fries Studio
 Read me first
 
 SoundSetup turns a stereo microphone, like a Realtek microphone, into one clear channel (mono), so other apps hear all of you. It has an equalizer and a compressor to make your voice sound better. SoundSetup was called MicTune before this version, and Mono Mic before 1.2.0. Version 1.2.0 brought automatic updates from GitHub; this version brings the SoundSetup name, and your settings come with it. Everything else works as in Mono Mic 1.1.1, with the same shortcuts.
@@ -6,7 +6,7 @@ SoundSetup turns a stereo microphone, like a Realtek microphone, into one clear 
 
 INSTALLING
 
-1. Run SoundSetup-1.7.3.46-Setup.exe.
+1. Run SoundSetup-1.7.3.47-Setup.exe.
 2. Windows SmartScreen may say "Windows protected your PC", because SoundSetup is not signed with a paid code-signing certificate. This is expected. Press Tab to "More info" and press Enter, then press Tab to "Run anyway" and press Enter. Then choose Yes when Windows asks for administrator permission.
 3. The Setup pages: Welcome, then the install folder (Program Files\SoundSetup is fine), then the parts to install:
    - SoundSetup (required).
@@ -53,6 +53,23 @@ SoundSetup checks for a newer version on its GitHub page, https://github.com/JC-
 - Check for updates (Alt+O) checks right away, and always tells you the result: you have the newest version, no internet, GitHub busy, and so on. Automatic checks stay silent when there is nothing new or something goes wrong.
 - To stop automatic checks, uncheck "Check for updates automatically" (Alt+I). Check for updates (Alt+O) still works.
 - GitHub allows about 60 checks an hour from one internet connection. If that is used up, Check for updates says when to try again.
+
+
+WHAT IS NEW IN 1.7.3.47
+
+Two numbers, so you can see what your plugins cost instead of guessing at it. Nothing about the sound changed.
+
+- The VST window and diagnose now say how many blocks went through the plugins unprocessed and what share of the total
+  that was, for example: Of 1,254,484 blocks through the plugins, 27,939, 2.2 percent, went through unprocessed because a
+  plugin did not answer in time, which can be heard as roughness in the sound. It also says which kind of miss they were:
+  the plugin overran the wait budget, or it was still working on the block before, which is the worse of the two.
+- Per slot, it says how long the plugin took to answer: about the time half the blocks came in under, and the time 99
+  percent of them came in under, over the last ten seconds.
+- The times are approximate: they are read from buckets, and a bucket can overstate the real time by up to a fifth.
+- They only cover the blocks a plugin answered, so they can tell you whether a plugin fits inside the wait budget, and
+  they can never tell you how far over it was when it did not.
+- The wait budget itself is unchanged: three milliseconds at a 10 ms block, and a block the plugin misses still keeps the
+  dry sound instead of stalling the microphone.
 
 
 WHAT IS NEW IN 1.7.3.46

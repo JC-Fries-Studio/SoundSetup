@@ -232,7 +232,113 @@ public static class Vst
         return (plugin, values, chunk);
     }
 
-    /// <summary>Plain words for the state the host reports, for the window and for screen readers.</summary>
+    /// <summary>1.7.3.47: a DWORD from the registry arrives as a signed int, so past 2^31 a running count reads as a
+    /// negative number and the sentence falls back to "none yet" while it is counting. Every published count is read
+    /// through this, so the count is the count.</summary>
+    public static long AsUint(int v) => (uint)v;
+
+    /// <summary>1.7.3.47: the chain-wide block and miss counters the filter publishes (LiveVstBlocks, LiveVstMisses).
+    /// 0, 0 when nothing has run yet.</summary>
+    public static void LiveCounts(out long blocks, out long misses)
+    {
+        blocks = 0; misses = 0;
+        try
+        {
+            using var k = Registry.LocalMachine.OpenSubKey(OwnApo.ParamsPath);
+            if (k?.GetValue("LiveVstBlocks") is int b) blocks = AsUint(b);
+            if (k?.GetValue("LiveVstMisses") is int m) misses = AsUint(m);
+        }
+        catch { }
+    }
+
+    /// <summary>1.7.3.47: how many blocks went through unprocessed, in ONE sentence that names the cause and not the
+    /// person. Used word for word in the window and in diagnose. One decimal, rounded down, so 2.249 percent reads 2.2.
+    /// The share decides the closing clause, so 0.1 percent reads as a fact and not as an error.</summary>
+    public static string BlockSentence(long blocks, long misses)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        if (blocks <= 0) return "No blocks have gone through the plugins yet.";
+        if (misses < 0) misses = 0;
+        if (misses > blocks) misses = blocks;
+        /* 1.7.3.47: the healthy case says so in its own words instead of leading with a zero. */
+        if (misses == 0) return "None of the " + blocks.ToString("N0", inv) + " blocks went through unprocessed.";
+        long tenths = misses * 1000 / blocks;
+        string share = tenths == 0 ? "less than 0.1" : (tenths / 10).ToString(inv) + "." + (tenths % 10).ToString(inv);
+        /* 1.7.3.47: at five percent it is a lot of the sound, not most of it. The old wording overstated the band he
+           reaches first if the plugin gets heavier, which is the one place this sentence must not do. */
+        string tail = tenths >= 50 ? "which is a lot of the sound and means the plugin is too heavy for the block size this app runs"
+                    : tenths >= 10 ? "which can be heard as roughness in the sound"
+                    : "which is normally not audible";
+        return "Of " + blocks.ToString("N0", inv) + " blocks through the plugins, " + misses.ToString("N0", inv) + ", "
+             + share + " percent, went through unprocessed because a plugin did not answer in time, " + tail + ".";
+    }
+
+    /// <summary>1.7.3.47: the value a percentile carries when the answer fell in the open top bucket. It is not a time:
+    /// it means slower than the highest real bound, and it is always spoken as words.</summary>
+    public const uint AnswerOverTop = 0xFFFFFFFFu;
+
+    /// <summary>1.7.3.47: one answer time as he reads it. The open top bucket reads as 20 ms or more, never as a number.</summary>
+    public static string MsText(long us)
+    {
+        if (us >= AnswerOverTop) return "20 ms or more";
+        /* 1.7.3.47: tenths of a millisecond in whole numbers, rounded half up. The format string rounds to even, which
+           printed 1.2 ms here and 1.3 ms in diagnose for the same 1.25 ms, and culture-dependent formatting made the
+           two disagree on any machine whose decimal separator is not a point. */
+        long tenths = (us + 50) / 100;
+        return (tenths / 10).ToString(CultureInfo.InvariantCulture) + "." + (tenths % 10).ToString(CultureInfo.InvariantCulture) + " ms";
+    }
+
+    /// <summary>1.7.3.47: the per-slot answer times the filter publishes, or 0 when nothing has been measured. Read as
+    /// unsigned: a DWORD past 2^31 arrives negative, and the open top bucket is exactly that.</summary>
+    public static void LiveAnswerTimes(out long[] p50, out long[] p99, out long[] misses, out long[] late, out long[] busy)
+    {
+        p50 = new long[4]; p99 = new long[4]; misses = new long[4]; late = new long[4]; busy = new long[4];
+        try
+        {
+            using var k = Registry.LocalMachine.OpenSubKey(OwnApo.ParamsPath);
+            if (k == null) return;
+            for (int i = 0; i < 4; i++)
+            {
+                if (k.GetValue("LiveVstP50Slot" + (i + 1)) is int a) p50[i] = (uint)a;
+                if (k.GetValue("LiveVstP99Slot" + (i + 1)) is int b) p99[i] = (uint)b;
+                if (k.GetValue("LiveVstMissSlot" + (i + 1)) is int m) misses[i] = (uint)m;
+                if (k.GetValue("LiveVstLateSlot" + (i + 1)) is int l) late[i] = (uint)l;
+                if (k.GetValue("LiveVstBusySlot" + (i + 1)) is int u) busy[i] = (uint)u;
+            }
+        }
+        catch { }
+    }
+
+    /// <summary>1.7.3.47: the misses in the window, split the way the chain already tells them apart: a block the plugin
+    /// answered too late for, and a block that could not be handed over because the host was still on the one before.
+    /// The counts are a delta since the last publish, so they belong to the same ten seconds as the answer times.</summary>
+    static string MissText(long misses, long late, long busy)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        if (misses <= 0) return "";
+        string n = misses.ToString("N0", inv);
+        if (late + busy != misses) return ", " + n + " blocks missed";
+        if (busy <= 0) return ", " + n + " blocks missed, all of them overran the deadline";
+        if (late <= 0) return ", " + n + " blocks missed, all of them because the plugin was still working on the previous block";
+        return ", " + n + " blocks missed, " + late.ToString("N0", inv) + " overran the deadline and "
+             + busy.ToString("N0", inv) + " were still working on the previous block";
+    }
+
+    /// <summary>1.7.3.47: the answer times in one sentence, the same words in the window and in diagnose.</summary>
+    public static string AnswerSentence(long[] p50, long[] p99, long[] misses, long[] late, long[] busy)
+    {
+        var parts = new List<string>();
+        for (int i = 0; i < 4 && i < p50.Length; i++)
+        {
+            if (p50[i] <= 0 && p99[i] <= 0) continue;
+            string one = "slot " + (i + 1) + ": about " + MsText(p50[i]) + " for half the blocks, " + MsText(p99[i]) + " for 99 percent of them";
+            one += MissText(misses[i], i < late.Length ? late[i] : 0, i < busy.Length ? busy[i] : 0);
+            parts.Add(one);
+        }
+        if (parts.Count == 0) return "Answer times: nothing measured yet. They are published every ten seconds while the chain is on and an app is using the microphone.";
+        return "Answer times, last ten seconds, approximate: " + string.Join("; ", parts) + ".";
+    }
+
     /// <summary>1.7.3.41: each slot's state as the filter sees it right now (0 off, 1 running, 3 between tries, 4 could
     /// not start, 5 stopped for good), or -1 when the filter has not published one. The report file is written when the
     /// host loads the plugin, so it cannot show a slot that failed while it was running; this can.</summary>
@@ -246,6 +352,7 @@ public static class Vst
         catch { return -1; }
     }
 
+    /// <summary>Plain words for the state the host reports, for the window and for screen readers.</summary>
     public static string StateText(VstInfo? info, bool hostOn, bool hostExeThere, bool hostRunning = true, int liveState = -1)
     {
         if (!hostExeThere) return "MicTuneVstHost.exe is missing next to SoundSetup. Run Setup again.";

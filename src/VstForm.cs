@@ -10,7 +10,7 @@ public sealed class VstForm : Form
     readonly TextBox txtStatus = new();
     readonly ListBox lstParams = new();
     readonly NumericUpDown numValue = new();
-    readonly Label lblDisplay = new(), lblTotal = new();
+    readonly Label lblDisplay = new(), lblTotal = new(), lblAnswer = new(), lblBlocks = new();
     readonly RadioButton[] rbSlot = new RadioButton[Slots];
     readonly CheckBox[] chkSlot = new CheckBox[Slots];
     readonly Label[] lblSlot = new Label[Slots];
@@ -103,6 +103,13 @@ public sealed class VstForm : Form
 
         lblTotal.AutoSize = true; lblTotal.TabIndex = tab++; lblTotal.AccessibleName = "Chain latency";
         t.Controls.Add(lblTotal);
+        /* 1.7.3.47: the share that went through unprocessed, on its own line: it is not chain latency, and it changes
+           every two seconds, so it must not be read out as part of the latency sentence. */
+        lblBlocks.AutoSize = true; lblBlocks.MaximumSize = new Size(600, 0); lblBlocks.TabIndex = tab++; lblBlocks.AccessibleName = "Blocks through the plugins";
+        t.Controls.Add(lblBlocks);
+        /* 1.7.3.47: how long the plugins actually take, on its own line so the chain sentence stays one thought. */
+        lblAnswer.AutoSize = true; lblAnswer.MaximumSize = new Size(600, 0); lblAnswer.TabIndex = tab++; lblAnswer.AccessibleName = "Plugin answer times";
+        t.Controls.Add(lblAnswer);
 
         var lblList = new Label
         {
@@ -243,6 +250,12 @@ public sealed class VstForm : Form
         lblTotal.Text = chain.Length == 0
             ? "Chain: no plugins. The sound goes through the own mic filter only."
             : "Chain: " + running + (running == 1 ? " plugin" : " plugins") + ". Latency " + totalSamples + " samples (" + totalMs.ToString("0.0") + " ms) at " + (rate / 1000.0).ToString("0.0#") + " kHz.";
+        /* 1.7.3.47: and what the plugins actually managed, in the same sentence diagnose prints. He could not see the
+           share of blocks that went through unprocessed, and that is what he was hearing. */
+        Vst.LiveCounts(out long blocksThrough, out long blocksUnprocessed);
+        lblBlocks.Text = chain.Length == 0 ? "" : Vst.BlockSentence(blocksThrough, blocksUnprocessed);
+        Vst.LiveAnswerTimes(out long[] ap50, out long[] ap99, out long[] amiss, out long[] alate, out long[] abusy);
+        lblAnswer.Text = chain.Length == 0 ? "" : Vst.AnswerSentence(ap50, ap99, amiss, alate, abusy);
         info = Vst.ReadInfo(slot);
         string text = Vst.StateText(info, chkOn.Checked, Vst.HostExeThere(), Vst.HostRunning(), Vst.SlotLiveState(slot));
         if (txtStatus.Text != text) txtStatus.Text = text;

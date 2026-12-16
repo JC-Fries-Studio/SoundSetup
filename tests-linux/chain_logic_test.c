@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include "../apo/mm_vst_chain.h"
 #include "../apo/mm_vst_link.h"
+#include "../apo/mm_vst_stats.h"
 
 static int fails = 0;
 static void Check(int ok, const char* name) { printf("%s %s\n", ok ? "PASS" : "FAIL", name); if (!ok) fails++; }
@@ -35,6 +36,79 @@ int main(void) {
             }
         if (bad) printf("    %d bad cases; first: %u frames at %d Hz gives %d ms, the limit is %.3f ms\n", bad, badF, badR, badB, badLimit);
         Check(bad == 0, "1.7.3.44 property: every block size 1..4096 and every rate 8..192 kHz gives 1 to 3 ms and never more than max(1 ms, a third of the period)");
+    }
+
+    /* 1.7.3.47: the answer-time histogram. A slot's p50 and p99 are only worth publishing if the bucket arithmetic is
+       right, so the rule is a property here and the plumbing is a wiring check elsewhere. Approximate by construction:
+       a percentile is reported as the upper bound of the bucket the answer fell in. */
+    {
+        MMVStats h; mmvs_reset(&h);
+        Check(mmvs_total(&h) == 0 && mmvs_percentile(&h, 50) == 0 && mmvs_percentile(&h, 99) == 0,
+            "1.7.3.47: an empty histogram reports 0, not a made-up answer time");
+        Check(mmvs_edges[0] > 0 && mmvs_edges[MMVS_BUCKETS - 1] == 0xFFFFFFFFu && mmvs_edges[MMVS_BUCKETS - 2] == 20000,
+            "1.7.3.47: the buckets start above zero, the highest real bound is 20 ms, and the top bucket has no bound");
+        {
+            unsigned bad = 0, firstBad = 0; int badBucket = -1;
+            for (unsigned us = 0; us <= 200000u; us++) {
+                int b = mmvs_bucket(us);
+                int ok = b >= 0 && b < MMVS_BUCKETS && us < mmvs_edges[b] && (b == 0 || us >= mmvs_edges[b - 1]);
+                if (!ok) { if (!bad) { firstBad = us; badBucket = b; } bad++; }
+            }
+            if (bad) printf("    %u bad cases; first: %u us landed in bucket %d\n", bad, firstBad, badBucket);
+            Check(bad == 0, "1.7.3.47 property: every answer time from 0 to 200 ms lands in the one bucket whose range holds it");
+        }
+        {
+            MMVStats d; mmvs_reset(&d);
+            for (int i = 0; i < 90; i++) mmvs_add(&d, 500);
+            for (int i = 0; i < 10; i++) mmvs_add(&d, 5000);
+            unsigned p50 = mmvs_percentile(&d, 50), p99 = mmvs_percentile(&d, 99); char m1[200], m2[200];
+            Check(mmvs_total(&d) == 100, "1.7.3.47: every answer is counted once");
+            snprintf(m1, sizeof m1, "1.7.3.47: with 90 answers at 500 us and 10 at 5000 us, p50 is the bucket around 500 us (%u)", p50);
+            snprintf(m2, sizeof m2, "1.7.3.47: and p99 is the 5000 us bucket (%u)", p99);
+            Check(p50 >= 500 && p50 < 1000, m1);
+            Check(p99 >= 5000 && p99 <= 20000, m2);
+            Check(p50 <= p99, "1.7.3.47: p50 is never above p99");
+            {
+                unsigned last = 0; int ordered = 1;
+                for (int pct = 1; pct <= 100; pct++) { unsigned v = mmvs_percentile(&d, pct); if (v < last) ordered = 0; last = v; }
+                Check(ordered, "1.7.3.47 property: the reported time never goes down as the percentile goes up");
+            }
+            {
+                /* the publish path: everything counted so far comes out in one pass and the histogram starts empty */
+                MMVStats taken; int i;
+                mmvs_reset(&d);
+                for (i = 0; i < 100; i++) mmvs_add(&d, 500);
+                mmvs_take(&d, &taken);
+                Check(mmvs_total(&taken) == 100 && mmvs_total(&d) == 0,
+                    "1.7.3.47: taking the counts hands over every sample in one pass and leaves the histogram empty, so the next ten seconds are its own");
+                Check(mmvs_percentile(&taken, 50) >= 500 && mmvs_percentile(&taken, 50) < 1000,
+                    "1.7.3.47: and the snapshot keeps the answer times, not just the count");
+            }
+            mmvs_reset(&d);
+            Check(mmvs_total(&d) == 0, "1.7.3.47: the reset empties it, so each published window is its own ten seconds");
+        }
+        {
+            MMVStats s1; mmvs_reset(&s1); mmvs_add(&s1, 100000);
+            Check(mmvs_bucket(100000) == MMVS_BUCKETS - 1 && mmvs_percentile(&s1, 99) == MMVS_OVER_TOP,
+                "1.7.3.47: a 100 ms answer is in the top bucket, and a percentile that falls there reports the open bucket, which every caller renders as 20 ms or more");
+        }
+        /* 1.7.3.47: a window with more than about 43 million samples must not wrap the target. total * pct in 32 bits
+           wrapped past that, and the percentile then reported a bucket far below the real one: with 10 million answers
+           in the first bucket and 90 million in the second, a 32-bit target of 7,050,327 made the median the first. */
+        {
+            MMVStats big; memset(&big, 0, sizeof big);
+            big.counts[0] = 10000000u; big.counts[1] = 90000000u;
+            Check(mmvs_total(&big) == 100000000u && mmvs_percentile(&big, 50) == mmvs_edges[1],
+                "1.7.3.47: a 100 million sample window reports the median in the right bucket, so the target cannot wrap in 32 bits");
+            Check(mmvs_percentile(&big, 10) == mmvs_edges[0],
+                "1.7.3.47: and its 10th percentile is still the first bucket, so the fix did not shift every answer up");
+        }
+        /* 1.7.3.47: the window a figure is shown for. */
+        Check(mmchain_delta(120, 100) == 20,
+            "1.7.3.47: a count shown under last ten seconds is what arrived since the last publish, not the lifetime count");
+        Check(mmchain_delta(5, 100) == 5,
+            "1.7.3.47: a counter that went backwards (the slot was reopened) starts the window again instead of underflowing");
+        Check(mmchain_delta(0, 0) == 0, "1.7.3.47: an idle window is zero, not a huge number");
     }
 
     /* 1.7.3.46: the warm window. A stream that ends keeps the VST host warm for MMVL_WARM_MS; a stream that does not

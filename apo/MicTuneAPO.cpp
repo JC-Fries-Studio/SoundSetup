@@ -21,6 +21,7 @@
 #include "mm_stages.h"      // 1.7.3.41: the Stages bits, the same rule the tests apply
 #include "mm_host_pick.h"   // 1.7.3.43: which host can load a plugin, the same rule the tests apply
 #include "mm_vst_slot.h"    // 1.7.3.43: the slot retry and give-up rule, tested as a branch in tests-linux/vst_slot_test.c
+#include "mm_vst_stats.h"   // 1.7.3.47: the answer-time histogram the worker publishes
 #include "mm_scratch_pub.h" // 1.7.3.43: how a block takes the published channel count and safety buffer, shared with scratch_triple_test.c
 #include "mm_version.h"    // 1.7.3.43: the build string the VST host logs too, so diagnose can compare them
 
@@ -444,6 +445,31 @@ public:
                 LiveSet(L"LiveVstWorkerTicks", (DWORD)ticks);
                 LiveSet(L"LiveVstWarm", m_warmState ? 1 : 0);
             }
+            /* 1.7.3.47: the answer times, per slot, published and cleared every ten seconds (the worker loops about
+               twice a second). Approximate by construction: 32 buckets, and a percentile is reported as that bucket's
+               upper bound, so diagnose and the window must say "about". */
+            if ((ticks % 20) == 0 && m_vstOn && !m_endpointOff) {
+                for (int i = 0; i < 4; i++) {
+                    wchar_t nm[40];
+                    MMVStats snap; mmvs_take(&m_vst[i].ans, &snap);   /* one pass: what was counted, and empty again */
+                    _snwprintf(nm, 40, L"LiveVstP50Slot%d", i + 1); LiveSet(nm, mmvs_percentile(&snap, 50));
+                    _snwprintf(nm, 40, L"LiveVstP99Slot%d", i + 1); LiveSet(nm, mmvs_percentile(&snap, 99));
+                    /* 1.7.3.47: the misses in THIS ten seconds, not the life of the slot, and split the way the chain
+                       already tells them apart: a block the plugin answered too late for, and a block that could not be
+                       handed over at all because the host was still on the one before (vc.inFlight counts exactly that).
+                       No new timing and no new counter on the sound thread: these are the client's own counts. */
+                    VstSlotState& w = m_vst[i];
+                    DWORD tot = w.vc.totalMisses, busy = w.vc.inFlight;
+                    DWORD lateNow = tot >= busy ? tot - busy : 0;
+                    DWORD dMiss = mmchain_delta(tot, w.lastMissPub);
+                    DWORD dLate = mmchain_delta(lateNow, w.lastLatePub);
+                    DWORD dBusy = mmchain_delta(busy, w.lastBusyPub);
+                    w.lastMissPub = tot; w.lastLatePub = lateNow; w.lastBusyPub = busy;
+                    _snwprintf(nm, 40, L"LiveVstMissSlot%d", i + 1); LiveSet(nm, dMiss);
+                    _snwprintf(nm, 40, L"LiveVstLateSlot%d", i + 1); LiveSet(nm, dLate);
+                    _snwprintf(nm, 40, L"LiveVstBusySlot%d", i + 1); LiveSet(nm, dBusy);
+                }
+            }
             if ((++ticks % 4) == 0 && m_blocks && !m_endpointOff) {  // only the active microphone reports, so two installed filters never fight over the Live values  // every ~2 s, off the sound thread
                 LiveSet(L"LiveBlocks", m_blocks); LiveSet(L"LivePeakInX1000", (DWORD)(m_peakIn * 1000)); LiveSet(L"LivePeakOutX1000", (DWORD)(m_peakOut * 1000)); LiveSet(L"LiveFallbacks", m_fallbacks);
                 { DWORD blocks = 0, misses = 0; for (int i = 0; i < 4; i++) { blocks += m_vst[i].blockSum + m_vst[i].vc.blocks; misses += m_vst[i].missSum + m_vst[i].vc.totalMisses; }
@@ -490,12 +516,16 @@ public:
            MMSlotCounts, so the same clear and the same healthy run reset them together. */
         MMSlotCounts counts;
         DWORD state, retryAt, okTicks, missSum, blockSum; int delay;
+        DWORD lastMissPub, lastLatePub, lastBusyPub;   /* 1.7.3.47: the counts as they were at the last publish, so the
+                                                          window shows this window and not the life of the slot */
         DWORD lastReopen = 0, reopenSkipped = 0;   // 1.7.3.41: the clean reopen is rate limited
         DWORD waitFrom = 0;                        // 1.7.3.41: when this slot started waiting for the host to report ready
         DWORD lastLive = 0xFFFFFFFF;               // 1.7.3.41: the state last published as LiveVstSlot<n>
         volatile LONG resync;   // 1.7.3.40: set by the sound thread when a slot missed and then answered: reopen it clean
+        MMVStats ans;           // 1.7.3.47: how long this slot's answers really take, counted by the sound thread
         VstSlotState() : sh(0), map(0), req(0), done(0), proc(0), ready(0), busy(0), state(0), retryAt(0), okTicks(0),
-                         missSum(0), blockSum(0), delay(0), resync(0) { mmvl_client_reset(&vc); mmslot_clear(&counts); }
+                         missSum(0), blockSum(0), delay(0), resync(0),
+                         lastMissPub(0), lastLatePub(0), lastBusyPub(0) { mmvl_client_reset(&vc); mmslot_clear(&counts); mmvs_reset(&ans); }
     };
     VstSlotState m_vst[4];
     volatile LONG m_vstBusy = 0;
@@ -635,6 +665,7 @@ public:
     }
     void VstCloseHandles(int i) {
         VstSlotState& v = m_vst[i];
+        mmvs_reset(&v.ans);   /* 1.7.3.47: a new host is a new set of answer times */
         if (v.sh) { UnmapViewOfFile(v.sh); v.sh = 0; }
         if (v.proc) { CloseHandle(v.proc); v.proc = 0; }
         if (v.map) { CloseHandle(v.map); v.map = 0; }
@@ -1456,6 +1487,9 @@ public:
                        under load answers inside it. Never more than 3 ms, and never more than max(1 ms, period / 3).
                        Tested as a property over every block size and rate in chain_logic_test.c. */
                     LONGLONG t0 = QpcNow(), budget = mmchain_budget(QpcFreq(), mmvl_budget_ms(frames, (int)(m_rate > 0 ? m_rate : 48000)));   // 1.7.3.41: tested in chain_logic_test.c
+                    /* 1.7.3.47: ticks -> microseconds as a multiply per slot. The division that builds the reciprocal is
+                       paid once per block, on the block that has slots running, not once per slot. */
+                    unsigned long long usPerUs = ((unsigned long long)1000000 << 32) / (unsigned long long)(QpcFreq() > 0 ? QpcFreq() : 10000000);
                     int turned = 0;
                     for (int k = 0; k < slots; k++) {
                         int i = order[k];
@@ -1469,10 +1503,22 @@ public:
                         int q = mmvl_submit(v.sh, &v.vc, b, frames, ch);
                         int got = 0;
                         if (q > 0) {
+                            /* 1.7.3.47: how long this slot took to answer this block. The block start t0 is not the
+                               right start here: the slots run one after another, so t0 would include the earlier
+                               slots' time. This is two counter reads per answered block, one before the host is asked
+                               and one after its answer, and the conversion is a multiply by a reciprocal taken once
+                               per block. Nothing else is added to the sound path: the count itself is one atomic
+                               increment, and the worker does the reading, the percentiles and the registry writes. */
+                            LONGLONG ts = QpcNow();
                             SetEvent(v.req);
                             turned++;
                             VstPollDone(v.done, mmchain_deadline(t0, budget, turned, live));
                             got = mmvl_collect(v.sh, &v.vc, q, b, frames, ch);
+                            if (got > 0) {
+                                LONGLONG d = QpcNow() - ts;
+                                unsigned us = d <= 0 ? 0 : (unsigned)(((unsigned long long)d * usPerUs) >> 32);
+                                mmvs_add(&v.ans, us);
+                            }
                         }
                         switch (mmchain_verdict(q, got, missesBefore)) {
                         case MMCHAIN_RESYNC:

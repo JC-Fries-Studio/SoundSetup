@@ -12,6 +12,32 @@ function Sec([string]$t) { Say ''; Say ('==== ' + $t + ' ====') }
 function Try-Do([string]$name, [scriptblock]$b) {
     try { & $b } catch { Say ('(could not read ' + $name + ': ' + $_.Exception.Message + ')') }
 }
+function Unsigned32($v) {
+    if ($v -eq $null) { return [long]0 }
+    if ($v -lt 0) { return ([long]$v + 4294967296) }
+    return [long]$v
+}
+function Inv {
+    return [System.Globalization.CultureInfo]::InvariantCulture
+}
+function N0([long]$n) {
+    return $n.ToString('N0', (Inv))
+}
+function MsText([long]$us) {
+    if ($us -ge 4294967295) { return '20 ms or more' }
+    # 1.7.3.47: tenths of a millisecond in whole numbers, rounded half up, so this and the window print the same text.
+    # Math.Round here rounds to even (1.25 ms printed 1.2 here and 1.3 in the window) and the culture could change the
+    # decimal separator, so both sides now do the same integer arithmetic and print a point.
+    $tenths = [long][math]::Floor(($us + 50) / 100)
+    return (([string][math]::Floor($tenths / 10)) + '.' + ([string]($tenths % 10)) + ' ms')
+}
+function MissText([long]$n, [long]$late, [long]$busy) {
+    if ($n -le 0) { return '' }
+    if (($late + $busy) -ne $n) { return (', ' + (N0 $n) + ' blocks missed') }
+    if ($busy -le 0) { return (', ' + (N0 $n) + ' blocks missed, all of them overran the deadline') }
+    if ($late -le 0) { return (', ' + (N0 $n) + ' blocks missed, all of them because the plugin was still working on the previous block') }
+    return (', ' + (N0 $n) + ' blocks missed, ' + (N0 $late) + ' overran the deadline and ' + (N0 $busy) + ' were still working on the previous block')
+}
 function RegVals([string]$path) {
     if (-not (Test-Path $path)) { Say ('MISSING: ' + $path); return }
     Say ('KEY: ' + $path)
@@ -168,7 +194,23 @@ Try-Do 'vst' {
     Say ('VstHostOn (1 = VST switched on in SoundSetup): ' + $o.VstHostOn + '   plugin file chosen: ' + $o.VstPlugin)
     # 1.7.3.43: 5 is the give-up that does not try again, and 3 is only the pause between tries now. The old text said a
     # new try always follows, which stopped being true the moment the filter gave up for good.
-    Say ('LiveVstState (0 off, 1 a slot is running, 3 a slot stopped and a new try follows (3 s, then 30 s after six in a row), 4 a slot could not start, 5 a slot stopped for good: its VST host crashed three times without a minute of clean running between them, 6 the host for a slot could not run at all, usually because it is from another build of SoundSetup than the filter; unticking and reticking the slot, choosing the plugin again, or Try again clears either, and a mismatch needs Setup run again): ' + $o.LiveVstState + '   blocks sent: ' + $o.LiveVstBlocks + '   late blocks: ' + $o.LiveVstMisses)
+    Say ('LiveVstState (0 off, 1 a slot is running, 3 a slot stopped and a new try follows (3 s, then 30 s after six in a row), 4 a slot could not start, 5 a slot stopped for good: its VST host crashed three times without a minute of clean running between them, 6 the host for a slot could not run at all, usually because it is from another build of SoundSetup than the filter; unticking and reticking the slot, choosing the plugin again, or Try again clears either, and a mismatch needs Setup run again): ' + $o.LiveVstState + '   (the share of blocks that went through unprocessed is on its own line below)')
+    # 1.7.3.47: how many blocks went through unprocessed, in the same sentence the VST window shows on its status line.
+    # Integer tenths, so it reads the same everywhere: 27939 of 1254484 is 2.2 percent, rounded down.
+    $bl = 0; $ms = 0
+    if ($o.LiveVstBlocks -ne $null) { $bl = Unsigned32 $o.LiveVstBlocks }
+    if ($o.LiveVstMisses -ne $null) { $ms = Unsigned32 $o.LiveVstMisses }
+    if ($bl -le 0) { Say ('No blocks have gone through the plugins yet.') }
+    elseif ($ms -eq 0) { Say ('None of the ' + (N0 $bl) + ' blocks went through unprocessed.') }
+    else {
+        if ($ms -gt $bl) { $ms = $bl }
+        $tenths = [long][math]::Floor(($ms * 1000) / $bl)
+        if ($tenths -eq 0) { $share = 'less than 0.1' } else { $share = ([string][math]::Floor($tenths / 10)) + '.' + ([string]($tenths % 10)) }
+        if ($tenths -ge 50) { $tail = 'which is a lot of the sound and means the plugin is too heavy for the block size this app runs' }
+        elseif ($tenths -ge 10) { $tail = 'which can be heard as roughness in the sound' }
+        else { $tail = 'which is normally not audible' }
+        Say ('Of ' + (N0 $bl) + ' blocks through the plugins, ' + (N0 $ms) + ', ' + $share + ' percent, went through unprocessed because a plugin did not answer in time, ' + $tail + '.')
+    }
     $hostExe = Join-Path $here 'MicTuneVstHost.exe'; Say ('MicTuneVstHost.exe beside this script: ' + (Test-Path $hostExe))
     # 1.7.3.43: the 32-bit host was never checked, so a missing MicTuneVstHost32.exe was invisible here. The filter picks
     # the host by reading the plugin's own PE header, so this reads it too and says which one this plugin needs.
@@ -200,6 +242,25 @@ Try-Do 'vst' {
     # 1.7.3.43: each slot's state as the filter sees it, which is the only place a slot that stopped (5) or whose host
     # could not run (6) is visible in this file.
     Say ('VST host warm window (LiveVstWarm: 1 = the stream ended and the hosts are kept warm for a few seconds, so the next stream reuses them and nothing is reloaded; 0 = a stream is live now, so the hosts in use belong to it): ' + $o.LiveVstWarm)
+    # 1.7.3.47: how long each slot's answers really take, measured on the sound thread and published every ten seconds.
+    # Approximate by construction: 32 buckets, and a percentile is reported as that bucket's upper bound. Say "about".
+    $p50 = @($o.LiveVstP50Slot1, $o.LiveVstP50Slot2, $o.LiveVstP50Slot3, $o.LiveVstP50Slot4)
+    $p99 = @($o.LiveVstP99Slot1, $o.LiveVstP99Slot2, $o.LiveVstP99Slot3, $o.LiveVstP99Slot4)
+    $msl = @($o.LiveVstMissSlot1, $o.LiveVstMissSlot2, $o.LiveVstMissSlot3, $o.LiveVstMissSlot4)
+    $ltl = @($o.LiveVstLateSlot1, $o.LiveVstLateSlot2, $o.LiveVstLateSlot3, $o.LiveVstLateSlot4)
+    $bsl = @($o.LiveVstBusySlot1, $o.LiveVstBusySlot2, $o.LiveVstBusySlot3, $o.LiveVstBusySlot4)
+    $at = @()
+    for ($i = 0; $i -lt 4; $i++) {
+        $lo = Unsigned32 $p50[$i]; $hi = Unsigned32 $p99[$i]
+        $mi = Unsigned32 $msl[$i]; $la = Unsigned32 $ltl[$i]; $bu = Unsigned32 $bsl[$i]
+        if ($lo -gt 0 -or $hi -gt 0) {
+            $one = 'slot ' + ($i + 1) + ': about ' + (MsText $lo) + ' for half the blocks, ' + (MsText $hi) + ' for 99 percent of them'
+            $one += (MissText $mi $la $bu)
+            $at += $one
+        }
+    }
+    if ($at.Count -eq 0) { Say ('Answer times: nothing measured yet. They are published every ten seconds while the chain is on and an app is using the microphone.') }
+    else { Say ('Answer times, last ten seconds, approximate: ' + ($at -join '; ') + '.') }
     Say ('Slot states (0 off, 1 running, 3 between tries, 4 could not start, 5 stopped for good, 6 host could not run): slot 1 = ' + $o.LiveVstSlot1 + ', slot 2 = ' + $o.LiveVstSlot2 + ', slot 3 = ' + $o.LiveVstSlot3 + ', slot 4 = ' + $o.LiveVstSlot4)
     Say ('Filter worker heartbeat (LiveVstWorkerTicks, written only by the filter for the active microphone and only while VST is on, twice a second, counting from 1: 0 with VST on means that filter never started its settings thread; a number that never changes means the thread has stopped): ' + $o.LiveVstWorkerTicks)
     $pd = 'C:\ProgramData\MicTune\plugins'; Say ('Plugin folder ' + $pd + ' exists: ' + (Test-Path $pd))
