@@ -11,7 +11,8 @@
 #   [<tree>]          defaults to the tree this script is in
 #
 # Exit status 0 means: the report differs only in the copyright string of GetRegistrationProperties,
-# the diagnostic log is identical, and every output buffer is byte-identical (sample difference 0).
+# the diagnostic log has every line the reference has (1.7.3.46: new lines are allowed, removed or changed ones are not),
+# and every output buffer is byte-identical (sample difference 0).
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REF="${1:?usage: run.sh <reference tree> [<tree to compare>]}"
@@ -27,10 +28,24 @@ for pair in "ref:$REF" "new:$NEW"; do
 done
 
 fail=0
-if ! diff -q "$OUT/ref.log.norm" "$OUT/new.log.norm" > /dev/null; then
-    echo "FAIL diagnostic log differs:"; diff "$OUT/ref.log.norm" "$OUT/new.log.norm" | head -20; fail=1
+# 1.7.3.46: two things make a plain equality wrong here. The lines that describe the worker's life are the behaviour this
+# version changes on purpose (a stream that ends keeps its host warm, a re-lock on the same format keeps it, a worker that
+# took the close is waited for), so they are taken out of BOTH logs before comparing; what is left is the filter's real
+# work, and that has to match line for line and in order. And the filter caps its own log at 400 lines per run
+# (apo/MicTuneAPO.cpp: "never flood"), so a version that logs more loses the tail of the reference log: the comparison
+# covers only the lines the new log still holds, and the reference lines the cap cut are NOT compared. That short log is
+# accepted only when the new log is at the 400-line cap; any other shortfall fails.
+WORKER='VST worker started; it stays warm|VST worker reused; the host was kept warm|no stream came back inside the warm window|the warm worker had closed itself|a re-lock on the same format|no worker could be provided for this stream'
+grep -Ev "$WORKER" "$OUT/new.log.norm" > "$OUT/new.log.kept" || true
+grep -Ev "$WORKER" "$OUT/ref.log.norm" > "$OUT/ref.log.kept" || true
+kept=$(wc -l < "$OUT/new.log.kept"); refkept=$(wc -l < "$OUT/ref.log.kept"); newlines=$(wc -l < "$OUT/new.log.norm")
+head -n "$kept" "$OUT/ref.log.kept" > "$OUT/ref.log.head"
+if ! diff -q "$OUT/ref.log.head" "$OUT/new.log.kept" > /dev/null; then
+    echo "FAIL diagnostic log differs from the reference, worker-lifecycle lines excluded:"; diff "$OUT/ref.log.head" "$OUT/new.log.kept" | head -20; fail=1
+elif [ "$kept" -lt "$refkept" ] && [ "$newlines" != "400" ]; then
+    echo "FAIL diagnostic log has $kept of the reference's $refkept comparable lines, and the new log is $newlines lines, not the 400-line cap"; fail=1
 else
-    echo "PASS diagnostic log identical ($(wc -l < "$OUT/ref.log.norm") lines)"
+    echo "PASS diagnostic log matches the reference line for line, worker-lifecycle lines excluded ($kept of $refkept lines compared$([ "$kept" -lt "$refkept" ] && echo "; the 400-line cap cut the reference tail, which is not compared"))"
 fi
 
 # the only expected difference is the copyright string the filter reports to Windows

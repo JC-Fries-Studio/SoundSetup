@@ -28,6 +28,15 @@
 
    A rate of 0 or less does not assume anything: it returns the floor, because assuming 48 kHz would be the direction that
    lengthens the wait (480 frames at 96 kHz would then get 3 ms on a 5 ms block). */
+/* 1.7.3.46: how long the VST worker and its host processes are kept warm after a stream ends. A stream that comes back
+   inside this window reuses the running host - no new process, no plugin reload - which is what an app opening does to
+   the capture stream. A stream that does not come back lets the worker close the hosts itself and exit, so nothing is
+   kept alive for ever. The decision is a pure function so the rule is tested as a branch, including the counter wrap. */
+#define MMVL_WARM_MS 5000u
+static int mmvl_warm_expired(unsigned nowMs, unsigned noStreamAtMs) {
+    if (!noStreamAtMs) return 0;                                  /* a stream is live */
+    return (unsigned)(nowMs - noStreamAtMs) >= MMVL_WARM_MS;
+}
 #define MMVL_WAIT_MIN_MS 1
 #define MMVL_WAIT_MAX_MS 3
 static int mmvl_budget_ms(unsigned frames, int rate) {

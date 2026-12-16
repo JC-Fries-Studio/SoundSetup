@@ -3,7 +3,7 @@
 # Needs: .NET 10 SDK, Zig with the Windows SDK headers (apo/build-apo.sh), gcc, nsis (makensis), zip.
 set -e
 cd "$(dirname "$0")"
-V=1.7.3.45
+V=1.7.3.46
 export PATH="$HOME/.dotnet:$PATH"
 OUT="$(pwd)/out"
 rm -rf "$OUT" dist && mkdir -p "$OUT" dist/SoundSetup
@@ -90,6 +90,26 @@ if [ -n "${MM_APO_REF:-}" ]; then
   if ! grep -q 'max |old - new| = 0.0' "$OUT/apo-shell-null.txt"; then tail -20 "$OUT/apo-shell-null.txt"; echo "THE SHELL NULL TEST: OUTPUT BUFFERS DIFFER FROM $MM_APO_REF"; exit 1; fi
   grep -E 'PASS (report|diagnostic|[0-9]+ samples)|^FAIL' "$OUT/apo-shell-null.txt" | sed 's/^/apo_shell null test vs reference: /'
 fi
+# 1.7.3.46: the deferred close. A stream that ends keeps the VST worker and its hosts warm for a few seconds, so the next
+# stream reuses them instead of paying a plugin load; one that does not come back lets the worker close the hosts itself.
+# The test drives the real filter and judges it from the filter's own log: the same worker is reused inside the window
+# (no second "VST worker started"), and with no stream the worker logs its exit and goes.
+if ! g++ -O2 -std=c++17 -fpermissive -w -I tests-linux/apo_shell/inc -I apo -o "$OUT/warm_worker_test" apo/MicTuneAPO.cpp tests-linux/warm_worker_test.cpp -lm -lpthread; then echo "THE WARM WORKER TEST DOES NOT BUILD"; exit 1; fi
+if ! "$OUT/warm_worker_test" "$OUT/warm-worker.log" > "$OUT/warm-worker-test.txt" 2>&1; then tail -20 "$OUT/warm-worker-test.txt"; echo "THE WARM WORKER TEST FAILED"; exit 1; fi
+grep -E 'measured:|WARM WORKER TEST' "$OUT/warm-worker-test.txt"
+# 1.7.3.46: the branch where a stream starts while the warm worker is closing. MM_PROBE_SLOW_CLOSE_MS makes that close
+# outlast the short re-lock wait, which is the margin the review measured at about 400 ms, so the wait-or-refuse path is
+# driven for real instead of argued. The test is the one that fails if the lock answers S_OK with a worker that is exiting.
+if ! g++ -O2 -std=c++17 -fpermissive -w -DMM_PROBE_SLOW_CLOSE_MS=2300 -I tests-linux/apo_shell/inc -I apo -o "$OUT/warm_close_race_test" apo/MicTuneAPO.cpp tests-linux/warm_close_race_test.cpp -lm -lpthread; then echo "THE WARM CLOSE RACE TEST DOES NOT BUILD"; exit 1; fi
+if ! "$OUT/warm_close_race_test" "$OUT/warm-close-race.log" > "$OUT/warm-close-race-test.txt" 2>&1; then tail -20 "$OUT/warm-close-race-test.txt"; echo "THE WARM CLOSE RACE TEST FAILED"; exit 1; fi
+grep -E 'the lock that lands|after that lock|WARM CLOSE RACE' "$OUT/warm-close-race-test.txt"
+# 1.7.3.46: the refusal and the retry. MM_PROBE_SLOW_CLOSE_MS is set above the old 20 s teardown bound on purpose, so the
+# close outlasts every wait a lock may do: the lock has to be refused, a retry has to be refused again until the worker has
+# really finished, and only then may a stream be started. This is the test that fails if a retry can answer S_OK with a
+# worker that is still inside its exit path.
+if ! g++ -O2 -std=c++17 -fpermissive -w -DMM_PROBE_SLOW_CLOSE_MS=21000 -I tests-linux/apo_shell/inc -I apo -o "$OUT/warm_refuse_test" apo/MicTuneAPO.cpp tests-linux/warm_refuse_test.cpp -lm -lpthread; then echo "THE WARM REFUSE TEST DOES NOT BUILD"; exit 1; fi
+if ! "$OUT/warm_refuse_test" "$OUT/warm-refuse.log" > "$OUT/warm-refuse-test.txt" 2>&1; then tail -20 "$OUT/warm-refuse-test.txt"; echo "THE WARM REFUSE TEST FAILED"; exit 1; fi
+grep -E 'the lock that lands|the retry|after the close finished|WARM REFUSE' "$OUT/warm-refuse-test.txt"
 # MM_PROBE_TORN compiles the probe hook into apo/mm_scratch_pub.h, so the test can land the writer between the reader's
 # two reads: the real reader, the real interleaving.
 if ! gcc -O2 -Wall -DMM_PROBE_TORN -o tests-linux/scratch_triple_test tests-linux/scratch_triple_test.c; then echo "SCRATCH TRIPLE TEST DID NOT BUILD"; exit 1; fi

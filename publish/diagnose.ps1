@@ -199,6 +199,7 @@ Try-Do 'vst' {
     # second for the life of the filter and it started at 0.
     # 1.7.3.43: each slot's state as the filter sees it, which is the only place a slot that stopped (5) or whose host
     # could not run (6) is visible in this file.
+    Say ('VST host warm window (LiveVstWarm: 1 = the stream ended and the hosts are kept warm for a few seconds, so the next stream reuses them and nothing is reloaded; 0 = a stream is live now, so the hosts in use belong to it): ' + $o.LiveVstWarm)
     Say ('Slot states (0 off, 1 running, 3 between tries, 4 could not start, 5 stopped for good, 6 host could not run): slot 1 = ' + $o.LiveVstSlot1 + ', slot 2 = ' + $o.LiveVstSlot2 + ', slot 3 = ' + $o.LiveVstSlot3 + ', slot 4 = ' + $o.LiveVstSlot4)
     Say ('Filter worker heartbeat (LiveVstWorkerTicks, written only by the filter for the active microphone and only while VST is on, twice a second, counting from 1: 0 with VST on means that filter never started its settings thread; a number that never changes means the thread has stopped): ' + $o.LiveVstWorkerTicks)
     $pd = 'C:\ProgramData\MicTune\plugins'; Say ('Plugin folder ' + $pd + ' exists: ' + (Test-Path $pd))

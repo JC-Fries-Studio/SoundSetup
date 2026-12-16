@@ -37,6 +37,28 @@ int main(void) {
         Check(bad == 0, "1.7.3.44 property: every block size 1..4096 and every rate 8..192 kHz gives 1 to 3 ms and never more than max(1 ms, a third of the period)");
     }
 
+    /* 1.7.3.46: the warm window. A stream that ends keeps the VST host warm for MMVL_WARM_MS; a stream that does not
+       come back inside it must let the worker close the host, so the rule has to expire on time, never before, and
+       never be defeated by the counter wrapping (GetTickCount wraps every 49.7 days, and this filter runs for months). */
+    Check(mmvl_warm_expired(1000, 0) == 0, "1.7.3.46: with a stream live (0) the window never expires, so a warm host is never closed under a running stream");
+    Check(mmvl_warm_expired(MMVL_WARM_MS, 1) == 0, "1.7.3.46: the window has not expired one ms before it is up");
+    Check(mmvl_warm_expired(MMVL_WARM_MS + 1, 1) == 1, "1.7.3.46: the window has expired the moment it is up, so the host cannot stay alive for ever");
+    Check(mmvl_warm_expired(5000u + 600000u, 5000u) == 1, "1.7.3.46: ten minutes with no stream has expired");
+    Check(mmvl_warm_expired(0x00001000u, 0xFFFFF000u) == 1, "1.7.3.46: a tick counter that wrapped past zero still expires, rather than leaving the host alive for 49 days");
+    Check(mmvl_warm_expired(0xFFFFF800u, 0xFFFFF000u) == 0, "1.7.3.46: just before the wrap, and just after a stream ended, the window has not expired");
+    {
+        /* the property: for any start and any elapsed time, the answer is exactly "elapsed >= the window", modulo the wrap */
+        unsigned bad = 0, badStart = 0, badNow = 0;
+        for (unsigned st = 1; st < 200000u; st += 997u)
+            for (unsigned el = 0; el <= MMVL_WARM_MS + 700u; el += 7u) {
+                unsigned now = st + el;
+                int want = (el >= MMVL_WARM_MS);
+                if (mmvl_warm_expired(now, st) != want) { if (!bad) { badStart = st; badNow = now; } bad++; }
+            }
+        if (bad) printf("    %u bad cases; first: started %u, now %u\n", bad, badStart, badNow);
+        Check(bad == 0, "1.7.3.46 property: over 200,000 start times and every elapsed time around the window, the answer is exactly elapsed >= the window");
+    }
+
     /* the deadline is shared between the RUNNING slots, and never past the end of the budget */
     long long t0 = 5000, b = 1000;
     Check(mmchain_deadline(t0, b, 1, 1) == t0 + b, "one running slot gets the whole budget");

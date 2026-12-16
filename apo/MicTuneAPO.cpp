@@ -401,6 +401,21 @@ public:
         /* 1.7.3.40: the first step runs at once. It used to wait 500 ms, which meant no host had loaded a plugin yet when
            the engine asked for the stream's latency, so the chain's delay could be reported as zero for that stream. */
         while (first || WaitForSingleObject(m_stopEv, 500) == WAIT_TIMEOUT) {
+            /* 1.7.3.46: a stream ended and none came back inside the warm window: close the hosts and exit, so a warm
+               host can never stay alive for ever. */
+            if (m_warmState == 1 && mmvl_warm_expired(GetTickCount(), m_noStreamAt)) {
+                /* the compare-exchange is what makes this safe: if a stream started in the same instant, the lock has
+                   already put the state back to 0 and this worker carries on instead of closing under it. */
+                if (InterlockedCompareExchange(&m_warmState, 2, 1) == 1) {
+                    ApoLog("no stream came back inside the warm window, so the VST worker closes its hosts and exits (ms with no stream)", (DWORD)(GetTickCount() - m_noStreamAt));
+#ifdef MM_PROBE_SLOW_CLOSE_MS
+                    /* test only (like MM_PROBE_TORN): a close that takes longer than a short wait, so a stream that
+                       starts while this worker is on its way out can be driven. Never defined for a release build. */
+                    Sleep(MM_PROBE_SLOW_CLOSE_MS);
+#endif
+                    break;
+                }
+            }
             Snap t; LoadSnap(&t);
             /* 1.7.3.44: the first step of EVERY worker publishes, whether or not the snapshot differs from the last one.
                StartWorker resets m_stageSeq and m_seenSeq, but m_last still holds the previous worker's snapshot, so
@@ -421,7 +436,14 @@ public:
             /* 1.7.3.43: only while the chain is on, and only from the filter for the active microphone. It used to be
                written twice a second for the life of the filter, with VST off too, which is an HKLM write every 500 ms
                for nothing. Initialize zeroes it, so 0 with VST on still means "never started". */
-            if (m_vstOn && !m_endpointOff) LiveSet(L"LiveVstWorkerTicks", (DWORD)ticks);
+            /* 1.7.3.46: 1 = the hosts are being kept warm with no stream (the next stream reuses them), 0 = a stream is
+               live, so diagnose can say whether a host was reused or reloaded. Gated exactly like the heartbeat above:
+               with two installed filters the inactive microphone's worker would otherwise write 1 over the active one's
+               0, and it is an HKLM write every 500 ms for nothing. */
+            if (m_vstOn && !m_endpointOff) {
+                LiveSet(L"LiveVstWorkerTicks", (DWORD)ticks);
+                LiveSet(L"LiveVstWarm", m_warmState ? 1 : 0);
+            }
             if ((++ticks % 4) == 0 && m_blocks && !m_endpointOff) {  // only the active microphone reports, so two installed filters never fight over the Live values  // every ~2 s, off the sound thread
                 LiveSet(L"LiveBlocks", m_blocks); LiveSet(L"LivePeakInX1000", (DWORD)(m_peakIn * 1000)); LiveSet(L"LivePeakOutX1000", (DWORD)(m_peakOut * 1000)); LiveSet(L"LiveFallbacks", m_fallbacks);
                 { DWORD blocks = 0, misses = 0; for (int i = 0; i < 4; i++) { blocks += m_vst[i].blockSum + m_vst[i].vc.blocks; misses += m_vst[i].missSum + m_vst[i].vc.totalMisses; }
@@ -447,6 +469,7 @@ public:
             m_vst[i].lastLive = 0; wchar_t nm[32]; _snwprintf(nm, 32, L"LiveVstSlot%d", i + 1); LiveSet(nm, 0);
         }
         VstState(0);
+        if (m_vstOn && !m_endpointOff) LiveSet(L"LiveVstWarm", 0);   /* 1.7.3.46: the hosts are closed now, so the warm state must not be left showing */
         VstCloseAll();
         if (m_workerDone) SetEvent(m_workerDone);   // 1.7.3.40: the last thing the worker does
     }
@@ -858,7 +881,35 @@ public:
         m_vstCountSeen = chainN;
         VstState(running > 0 ? 1 : (couldNot > 0 ? 4 : (stopped > 0 ? 5 : (gaveUp > 0 ? 3 : 0))));
     }
-    void StartWorker() {
+    /* 1.7.3.46: how long a lock waits for a worker that has already taken the close. The exit path is about 1.6 s by
+       construction (one shared VstCloseAll wait), so 5 s covers a close that is merely slow on a machine that has just
+       started another stream, and refuses quickly when the host is genuinely wedged. It is NOT StopWaitMs: that 20 s is
+       for the destructor, where nothing is waiting on the answer and a wedged host must not be given up on. */
+    static const DWORD ReapWaitMs = 5000;
+    /* 1.7.3.46: the one place a finished worker's handles are released, so no path can clear m_thread and leave the flags
+       behind. Only call this when the worker really has finished (its done event is signalled). */
+    void ReapWorker() {
+        if (m_thread) CloseHandle(m_thread);
+        m_thread = 0;
+        if (m_stopEv) { CloseHandle(m_stopEv); m_stopEv = 0; }
+        if (m_workerDone) { CloseHandle(m_workerDone); m_workerDone = 0; }
+        m_workerClosing = false;
+        m_reapPending = false;
+    }
+    /* 1.7.3.46: returns false only when a worker that had taken the close could not be replaced, so LockForProcess can
+       refuse the stream instead of reporting one with nothing behind it. Every other path returns true, including the
+       stuck case, which is 1.7.3.41's deliberate "stay dry and stay alive". */
+    bool StartWorker() {
+        /* 1.7.3.46: a worker that took the close and was not reaped yet. This is checked before anything else and it is
+           independent of the warm state, so a retry after a refused lock either gets a fresh worker once the old one has
+           finished, or is refused again. Without this the retry reads the warm state as 0 (the first attempt took it),
+           falls through to "worker reused", and answers S_OK with a worker that is inside its exit path. */
+        if (m_reapPending) {
+            DWORD w = (m_thread && m_workerDone) ? WaitForSingleObject(m_workerDone, ReapWaitMs) : WAIT_OBJECT_0;
+            ApoLog("a worker that took the close was still pending a reap, so this lock waited for it again (wait result)", w);
+            if (w != WAIT_OBJECT_0) return false;
+            ReapWorker();
+        }
         /* 1.7.3.43: the stuck flag is checked before the thread handle. A worker that did not stop leaves m_thread set
            as well, and the old order returned on that first, so the "no second worker" note was never written and the
            object looked as if it had a worker. */
@@ -873,14 +924,47 @@ public:
                 wchar_t nm[32]; _snwprintf(nm, 32, L"LiveVstSlot%d", i + 1); LiveSet(nm, 4);
             }
             VstState(4);
-            return;
+            return true;
         }
-        if (m_thread) return;
+        /* 1.7.3.46: a worker that closed itself after the warm window has set its done event and left m_thread set, so it
+           is reaped here rather than reused, and a fresh worker starts. m_workerClosing is the common case (this stream
+           started while the window was running out, so the worker has already taken the close); the done-event check is
+           the net for a worker that ended for any other reason.
+           The worker has already committed to the close, so it will set its done event. The wait is ReapWaitMs, five
+           seconds: enough for a close that is merely slow (the exit path is about 1.6 s by construction), short enough
+           that a lock is not holding the audio engine while a wedged host is given up on. It is deliberately not the
+           destructor's StopWaitMs. If even that is not enough, m_reapPending is set, this returns false and the caller
+           refuses the lock; the next lock waits again and never reuses a worker that is on its way out. Returning true
+           there is what would hand the engine a live stream with nothing behind it: the 1.7.3.43 shape on one stream. */
+        if (m_thread && (m_workerClosing || (m_workerDone && WaitForSingleObject(m_workerDone, 0) == WAIT_OBJECT_0))) {
+            DWORD w = WaitForSingleObject(m_workerDone, ReapWaitMs);
+            ApoLog("the warm worker had closed itself, so it was waited for and a new one is started (wait result)", w);
+            if (w != WAIT_OBJECT_0) {
+                /* the state stays pending, so the next lock waits for it again instead of reusing a worker that is on its
+                   way out. Two workers can never run at once: the slots are one array on the object (m_vst[4]), and the
+                   old worker's VstCloseAll would shut down and terminate the hosts a new worker had just opened. */
+                m_reapPending = true;
+                ApoLog("the warm worker took the close and is still inside its exit path, so this lock is refused rather than reporting a stream that has no worker (wait result)", w);
+                return false;
+            }
+            ReapWorker();
+        }
+        if (m_thread) {
+            ApoLog("VST worker reused; the host was kept warm from the previous stream (ms left in the warm window)", 0);
+            return true;
+        }
         m_stageSeq = 0; m_seenSeq = 0;
         m_stopEv = CreateEventW(0, TRUE, FALSE, 0);
         m_workerDone = CreateEventW(0, TRUE, FALSE, 0);   // 1.7.3.40: set by the worker as its last act
-        if (m_stopEv) { m_thread = CreateThread(0, 0, WorkerMain, this, 0, 0); if (m_thread) SetThreadPriority(m_thread, THREAD_PRIORITY_BELOW_NORMAL); }
+        if (m_stopEv) {
+            m_thread = CreateThread(0, 0, WorkerMain, this, 0, 0);
+            if (m_thread) {
+                SetThreadPriority(m_thread, THREAD_PRIORITY_BELOW_NORMAL);
+                ApoLog("VST worker started; it stays warm for ms after a stream ends, then closes its hosts and exits", MMVL_WARM_MS);
+            }
+        }
         if (!m_thread && m_stopEv) { CloseHandle(m_stopEv); m_stopEv = 0; }
+        return true;
     }
     /* 1.7.3.41: the bound has to be above the worker's worst case, and the result has to be looked at. The arithmetic, so
        the number can be checked: one VstWorkerStep can close all four slots (the not-wanted, the resync and the
@@ -920,15 +1004,13 @@ public:
                    normal setup and a fresh worker. Only a worker still alive after both waits is refused. */
                 bool ended = m_workerDone && WaitForSingleObject(m_workerDone, RelockGraceMs) == WAIT_OBJECT_0;
                 if (ended) {
-                    CloseHandle(m_thread); m_thread = 0; CloseHandle(m_stopEv); m_stopEv = 0;
-                    if (m_workerDone) { CloseHandle(m_workerDone); m_workerDone = 0; }
+                    ReapWorker();
                     ApoLog("the VST worker finished while the short re-lock wait was running out; it had already taken the stop, so the object is clean and the stream is set up again with a new worker (ms of grace)", RelockGraceMs);
                     return true;
                 }
                 /* one last look: it may have finished between the grace running out and this line */
                 if (m_workerDone && WaitForSingleObject(m_workerDone, 0) == WAIT_OBJECT_0) {
-                    CloseHandle(m_thread); m_thread = 0; CloseHandle(m_stopEv); m_stopEv = 0;
-                    if (m_workerDone) { CloseHandle(m_workerDone); m_workerDone = 0; }
+                    ReapWorker();
                     ApoLog("the VST worker finished just after the grace ran out; the object is clean and the stream is set up again with a new worker", 0);
                     return true;
                 }
@@ -936,8 +1018,7 @@ public:
             }
             return false;
         }
-        CloseHandle(m_thread); m_thread = 0; CloseHandle(m_stopEv); m_stopEv = 0;
-        if (m_workerDone) { CloseHandle(m_workerDone); m_workerDone = 0; }
+        ReapWorker();
         return true;
     }
     // sound thread: take over settings the worker published (no I/O: only copies and filter maths)
@@ -1129,6 +1210,24 @@ public:
            second lock is now taken as what it is, a restart: the old worker is stopped and a new one starts. */
         ApoLog("LockForProcess called; already locked (1 = a restart)", m_locked ? 1 : 0, 0, 0, 0);
         if (m_locked) {
+            /* 1.7.3.46: a re-lock on the SAME format keeps the worker and its hosts. Windows re-locks on a volume change,
+               a device switch or another app opening a stream, and it does not always unlock first (the 1.7.3.43 note),
+               so stopping the worker here reloaded every plugin for a stream that had not changed shape. Nothing has to
+               be rebuilt for a format that has not moved: the worker rereads the settings each loop, and the sound
+               thread rebuilds its own DSP state from the lock. A format that HAS moved still stops the worker, because
+               the hosts are opened at the stream's rate and channel count and have to be reopened.
+               The worker being alive is checked as well: with none running there is nothing to keep, and StopWorker
+               returns at once. */
+            bool sameFmt = false;
+            if (nIn >= 1 && ppIn && ppIn[0] && ppIn[0]->pFormat) {
+                UNCOMPRESSEDAUDIOFORMAT f2;
+                if (SUCCEEDED(ppIn[0]->pFormat->GetUncompressedAudioFormat(&f2)))
+                    sameFmt = f2.guidFormatType == IeeeFloatSubtype && f2.dwBytesPerSampleContainer == 4 &&
+                              f2.dwSamplesPerFrame == m_dspChannels && (int)f2.fFramesPerSecond == (int)m_dspRate;
+            }
+            if (sameFmt && m_thread && !m_workerStuck) {
+                ApoLog("LockForProcess: a re-lock on the same format, so the worker and its hosts are kept: no stop and no plugin reload (channels / rate)", m_dspChannels, (DWORD)m_dspRate, 0, 0);
+            } else {
             /* 1.7.3.43: if the old worker will not stop, this lock fails instead of going on. Claiming a stream that
                has no settings thread is what the batch exists to remove, and the object is still locked from Windows'
                point of view, so the answer says exactly that. */
@@ -1138,6 +1237,7 @@ public:
             }
             m_locked = false;
             ApoLog("LockForProcess: a re-lock, so the old worker was stopped and the stream is set up again", 0, 0, 0, 0);
+            }
         }
         if (nIn < 1 || nOut < 1 || !ppIn || !ppOut) return E_INVALIDARG;
         APO_CONNECTION_DESCRIPTOR* in0 = ppIn[0];
@@ -1245,10 +1345,33 @@ public:
         if (!m_endpointOff) LiveSet(L"LiveMono", (m_mono && !m_passthrough) ? (fmtCh >= 2 ? 2 : 1) : 0);
         LiveSet(L"LiveLockFloat", m_passthrough ? 0 : 1);
         LiveSet(L"LiveLockCount", ReadApoDword(L"LiveLockCount", 0) + 1);
-        if (!m_passthrough) StartWorker();
+        /* 1.7.3.46: a stream is live again, so the warm window is off. If the worker had already taken the close, it is
+           on its way out and StartWorker waits for it and starts a fresh one rather than reusing it. */
+        m_workerClosing = (InterlockedExchange(&m_warmState, 0) == 2);
+        m_noStreamAt = 0;
+        /* 1.7.3.46: never S_OK with no worker behind the stream. StartWorker only fails when a worker that had taken the
+           close could not be replaced, and the answer is the same one the re-lock path gives: a stream that did not
+           start, which the engine can retry, instead of a stream that runs with nothing publishing its settings. */
+        if (!m_passthrough && !StartWorker()) {
+            ApoLog("LockForProcess: no worker could be provided for this stream, so the lock is refused", 0, 0, 0, 0);
+            return APOERR_APO_LOCKED;
+        }
         m_locked = true; return S_OK;
     }
-    STDMETHOD(UnlockForProcess)() override { StopWorker(); ReportStats(); if (!m_locked) return APOERR_ALREADY_UNLOCKED; m_locked = false; return S_OK; }
+    /* 1.7.3.46: the worker and its host processes are NOT stopped here any more. The engine's teardown used to wait for
+       the whole exit path (VstCloseAll: up to a shared 1.6 s per close, documented as 8 s worst case before any registry
+       read), which is the gap heard when another app opens a stream. The stream now just ends: the worker is told the
+       stream is gone and keeps the hosts warm for MMVL_WARM_MS. A stream that comes back inside that window reuses them;
+       one that does not lets the worker close them itself. The destructor still stops it synchronously, so nothing is
+       left behind when the object really goes. */
+    STDMETHOD(UnlockForProcess)() override {
+        ReportStats();
+        if (!m_locked) return APOERR_ALREADY_UNLOCKED;
+        m_locked = false;
+        m_noStreamAt = GetTickCount() ? GetTickCount() : 1;   /* 0 means "a stream is live", so never store 0 here */
+        InterlockedExchange(&m_warmState, 1);
+        return S_OK;
+    }
 
     // IAudioProcessingObjectRT
     STDMETHOD_(void, APOProcess)(UINT32 nIn, APO_CONNECTION_PROPERTY** ppIn, UINT32 nOut, APO_CONNECTION_PROPERTY** ppOut) override {
@@ -1414,6 +1537,16 @@ private:
     double m_dspRate; UINT32 m_dspChannels;
     float* m_scratch; float* m_retired[RetiredMax]; size_t m_retiredCap[RetiredMax]; unsigned m_retiredAt[RetiredMax]; int m_retiredN; size_t m_scratchFloats; UINT32 m_scratchChannels; volatile LONG m_reconfiguring; volatile LONG m_scratchSeq; unsigned m_blocks = 0; bool m_loggedBlock = false; UINT32 m_firstFlags = 0, m_firstFrames = 0; bool m_firstSame = false; float m_peakIn = 0, m_peakOut = 0; DWORD m_fallbacks = 0; MMChain m_chain; MMSettings m_set; float m_wl = 0.5f, m_wr = 0.5f;
     MMVoice m_voice[8]; MMVoiceParams m_params; bool m_voiceReady; bool m_selfLoaded;
+    /* 1.7.3.46: the deferred close. m_noStreamAt is when the last stream ended (never 0, so it is always a deadline);
+       m_warmState is 0 while a stream is live, 1 while the hosts are kept warm, and 2 when the worker has taken the close
+       and is on its way out. The worker moves 1 -> 2 with an InterlockedCompareExchange and the lock moves any state -> 0
+       with an InterlockedExchange, so exactly one of them owns the transition and a stream that starts in the same
+       instant the window runs out is never left with a worker that is closing. */
+    volatile DWORD m_noStreamAt = 0; volatile LONG m_warmState = 0; bool m_workerClosing = false;
+    /* 1.7.3.46: a worker that took the close and was not reaped in time leaves this set, and only the done event clears
+       it. It is deliberately NOT the warm state: the lock has already taken that with InterlockedExchange, so a retry
+       would read 0, believe there is nothing to reap, and answer S_OK with a worker inside its exit path. */
+    bool m_reapPending = false;
 };
 
 // One class factory for the whole process. Windows asks for it by class id and then asks it to make the filter. It is
