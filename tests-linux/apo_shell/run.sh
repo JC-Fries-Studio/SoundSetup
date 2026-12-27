@@ -20,11 +20,19 @@ NEW="${2:-$(cd "$HERE/../.." && pwd)}"
 OUT="${TMPDIR:-/tmp}/apo-shell-null"
 rm -rf "$OUT" && mkdir -p "$OUT/ref" "$OUT/new"
 
+# 1.7.3.49: the vendored RNNoise is compiled as C once, from the tree under test, and linked into both builds (the
+# reference tree has no such sources; the extra object is simply unused there).
+gcc -O2 -I "$NEW/plugin/rnnoise" -c -o "$OUT/rnnoise_all.o" "$NEW/plugin/rnnoise/rnnoise_all.c"
+
 for pair in "ref:$REF" "new:$NEW"; do
     tag="${pair%%:*}"; tree="${pair#*:}"
-    g++ -O2 -std=c++17 -I "$HERE/inc" -o "$OUT/apo_$tag" "$tree/apo/MicTuneAPO.cpp" "$HERE/apo_shell_test.cpp" -lm -lpthread
+    g++ -O2 -std=c++17 -I "$HERE/inc" -o "$OUT/apo_$tag" "$tree/apo/MicTuneAPO.cpp" "$HERE/apo_shell_test.cpp" "$OUT/rnnoise_all.o" -lm -lpthread
     MT_APO_LOG="$OUT/$tag.log" "$OUT/apo_$tag" "$OUT/$tag" > "$OUT/report-$tag.txt"
-    sed -E 's/tick=0x[0-9a-f]+ pid=0x[0-9a-f]+ tid=0x[0-9a-f]+//; s/(address low.*)a=0x[0-9a-f]+ b=0x[0-9a-f]+/\1a=X b=X/' "$OUT/$tag.log" > "$OUT/$tag.log.norm"
+    # 1.7.3.56: the two PEAK fields are instrument values, not sound. This version makes them a running maximum over the
+    # stream instead of the last block's peak, so they differ from the reference on purpose; c and d are masked in both
+    # logs and both reports below. Every other number (blocks, fallbacks) is still compared, and the sample comparison at
+    # the end is the gate that the sound did not move.
+    sed -E 's/tick=0x[0-9a-f]+ pid=0x[0-9a-f]+ tid=0x[0-9a-f]+//; s/(address low.*)a=0x[0-9a-f]+ b=0x[0-9a-f]+/\1a=X b=X/; s/(peak out x1000 a=0x[0-9a-f]+ b=0x[0-9a-f]+ c=)0x[0-9a-f]+( d=)0x[0-9a-f]+/\1X\2X/' "$OUT/$tag.log" > "$OUT/$tag.log.norm"
 done
 
 fail=0
@@ -36,7 +44,14 @@ fail=0
 # covers only the lines the new log still holds, and the reference lines the cap cut are NOT compared. That short log is
 # accepted only when the new log is at the 400-line cap; any other shortfall fails.
 WORKER='VST worker started; it stays warm|VST worker reused; the host was kept warm|no stream came back inside the warm window|the warm worker had closed itself|a re-lock on the same format|no worker could be provided for this stream'
-grep -Ev "$WORKER" "$OUT/new.log.norm" > "$OUT/new.log.kept" || true
+# 1.7.3.56: the lines this version ADDS are named here and taken out of the new log only, so the comparison below stays a
+# plain line-for-line diff. That keeps the .54 strength: a reference line that is present but CHANGED fails, because it
+# is still in the diff. A bare containment check would not catch that, and allowing any extra line at all would hide it.
+# What is removed: the settings-key line (one per filter instance) and the block-time line, neither of which exists in the
+# reference tree. The 400-line cap is handled exactly as before: a shortfall passes only when the new log IS at the cap.
+ADDED='settings key read:|block time: period '
+grep -Ev "$WORKER" "$OUT/new.log.norm" > "$OUT/new.log.noworker" || true
+grep -Ev "$ADDED" "$OUT/new.log.noworker" > "$OUT/new.log.kept" || true
 grep -Ev "$WORKER" "$OUT/ref.log.norm" > "$OUT/ref.log.kept" || true
 kept=$(wc -l < "$OUT/new.log.kept"); refkept=$(wc -l < "$OUT/ref.log.kept"); newlines=$(wc -l < "$OUT/new.log.norm")
 head -n "$kept" "$OUT/ref.log.kept" > "$OUT/ref.log.head"
@@ -48,8 +63,11 @@ else
     echo "PASS diagnostic log matches the reference line for line, worker-lifecycle lines excluded ($kept of $refkept lines compared$([ "$kept" -lt "$refkept" ] && echo "; the 400-line cap cut the reference tail, which is not compared"))"
 fi
 
-# the only expected difference is the copyright string the filter reports to Windows
-diff "$OUT/report-ref.txt" "$OUT/report-new.txt" > "$OUT/report.diff" || true
+# the only expected differences are the copyright string the filter reports to Windows, and the peak in/out figures,
+# which 1.7.3.56 makes a running maximum over the stream (see the log normalization above for why they are masked).
+sed -E 's/ peakin=[0-9]+ peakout=[0-9]+//' "$OUT/report-ref.txt" > "$OUT/report-ref.norm"
+sed -E 's/ peakin=[0-9]+ peakout=[0-9]+//' "$OUT/report-new.txt" > "$OUT/report-new.norm"
+diff "$OUT/report-ref.norm" "$OUT/report-new.norm" > "$OUT/report.diff" || true
 unexpected=$(grep '^[<>]' "$OUT/report.diff" | grep -vc 'copy=' || true)
 if [ "$unexpected" != "0" ]; then
     echo "FAIL $unexpected report lines differ beyond the copyright string:"; grep '^[<>]' "$OUT/report.diff" | grep -v 'copy=' | head -20; fail=1

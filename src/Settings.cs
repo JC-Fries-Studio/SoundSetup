@@ -149,6 +149,21 @@ public sealed class Settings
     public bool VoiceDeClick { get; set; } = true;
     public bool VoiceLimiter { get; set; } = true;
 
+    /// <summary>
+    /// 1.7.3.49: the built-in neural noise suppressor (RNNoise, compiled into the filter) instead of the spectral noise
+    /// reducer above. Off by default, so an upgrade sounds exactly as it did. The filter takes the two as one or the
+    /// other, never both: with this on, VoiceNoiseDb is not used.
+    /// </summary>
+    /// <summary>1.7.3.51: how much of the original signal the neural stage mixes back under the model's output, in
+    /// percent. 0 is the model alone, which is the default.</summary>
+    public int VoiceNeuralMix { get; set; }
+
+    /// <summary>1.7.3.51: when these settings were last written, in Unix seconds. The per-microphone profile carries the
+    /// same stamp, and the newer of the two wins, so a stale profile cannot overwrite newer work.</summary>
+    public long SavedUnix { get; set; }
+
+    public bool VoiceNeural { get; set; }
+
     [System.Text.Json.Serialization.JsonIgnore]
     public VoiceParams Voice
     {
@@ -385,6 +400,9 @@ public sealed class Settings
     /// </summary>
     public void Save()
     {
+        /* 1.7.3.53: the stamp is kept as information only. Which microphone the settings belong to is decided by
+           DeviceId (ProfileMap.LoadProfile), because a timestamp cannot: this line runs on every save. */
+        SavedUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         try
         {
             Directory.CreateDirectory(Folder);

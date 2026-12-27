@@ -99,7 +99,7 @@ static void LiveSetStr(const wchar_t* name, const wchar_t* text) {
 // File log (EXPERIMENTAL diagnostics): C:\ProgramData\MicTune\apo-load.log, written when Windows loads and uses this DLL.
 // The folder is made by the MicTune installer. Never called per block (only on load, init, lock, and the first block). A failed write is ignored.
 static volatile LONG g_logLines = 0;
-static void ApoLogG(const char* what, DWORD a, DWORD b, DWORD c, DWORD d, const GUID* g) {
+static void ApoLogG2(const char* what, DWORD a, DWORD b, DWORD c, DWORD d, const GUID* g, int showValues) {
     // never flood: at most 400 lines per process run (a retrying audio engine made 1.5.4 lag), and never from the sound path
     if (InterlockedIncrement(&g_logLines) > 400) return;
     static const char hex[] = "0123456789abcdef";
@@ -115,14 +115,19 @@ static void ApoLogG(const char* what, DWORD a, DWORD b, DWORD c, DWORD d, const 
         putS(" guid={"); auto h8 = [&](DWORD v, int digits) { for (int i = (digits - 1) * 4; i >= 0; i -= 4) line[n++] = hex[(v >> i) & 15]; };
         h8(g->Data1, 8); line[n++] = '-'; h8(g->Data2, 4); line[n++] = '-'; h8(g->Data3, 4); line[n++] = '-'; h8(g->Data4[0], 2); h8(g->Data4[1], 2); line[n++] = '-';
         for (int i = 2; i < 8; i++) h8(g->Data4[i], 2); line[n++] = '}'; }
-    putS(" a="); putH(a); putS(" b="); putH(b); putS(" c="); putH(c); putS(" d="); putH(d);
+    if (showValues) { putS(" a="); putH(a); putS(" b="); putH(b); putS(" c="); putH(c); putS(" d="); putH(d); }
     line[n++] = '\r'; line[n++] = '\n';
     HANDLE h = CreateFileW(L"C:\\ProgramData\\MicTune\\apo-load.log", FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
     if (h == INVALID_HANDLE_VALUE) return;
     if (GetFileSize(h, 0) < 200000) { DWORD w; WriteFile(h, line, (DWORD)n, &w, 0); }
     CloseHandle(h);
 }
+static void ApoLogG(const char* what, DWORD a, DWORD b, DWORD c, DWORD d, const GUID* g) { ApoLogG2(what, a, b, c, d, g, 1); }
 static void ApoLog(const char* what, DWORD a = 0, DWORD b = 0, DWORD c = 0, DWORD d = 0) { ApoLogG(what, a, b, c, d, 0); }
+/* 1.7.3.55: a line with decimal numbers and words around them, for the one thing he has to read himself through a screen
+   reader. ApoLogG writes every value as 0x%08x, which is right for a developer and unreadable for him. Same header, same
+   file, same 400-line cap (it shares g_logLines through ApoLogG's counter by calling it with no values). */
+static void ApoLogText(const char* text) { ApoLogG2(text, 0, 0, 0, 0, 0, 0); }
 static void ApoLogIid(const char* what, REFIID g, HRESULT hr) { ApoLogG(what, (DWORD)hr, 0, 0, 0, &g); }  // a = HRESULT returned
 
 static double ReadTenthsFrom(const wchar_t* sub, const wchar_t* name, double fallback, double lo, double hi) {
@@ -237,6 +242,9 @@ struct Snap {
     DWORD profileUsed;   // 1 = settings came from this microphone's own profile key (1.5.8)
     DWORD vstOn;         // 1.6.0: send the sound through MicTuneVstHost.exe (off by default)
     DWORD waitMs;        // 1.7.3.48: the wait budget he set, already clamped by mmchain_wait_ms (0 = automatic)
+    DWORD neural;        // 1.7.3.49: 1 = the built-in neural suppressor instead of the spectral noise reducer
+    DWORD neuralSplit;   // 1.7.3.51: 1 = the model below MMNR_SPLIT_HZ and the original signal above it (the s survives)
+    DWORD neuralMix;     // 1.7.3.51: 0..100, how much of the original signal is mixed back under the model's output
 };
 static void LoadSnapFrom(const wchar_t* key, Snap* s) {
     memset(s, 0, sizeof *s);
@@ -253,6 +261,20 @@ static void LoadSnapFrom(const wchar_t* key, Snap* s) {
     // build has no LimitOn, and then the old rule (limiter on whenever the equalizer or the compressor is on) applies.
     { DWORD lim = ReadDwordFrom(key, L"LimitOn", 0xFFFFFFFFu);
       if (lim != 0xFFFFFFFFu) { s->set.limit_set = 1; s->set.limit_on = lim ? 1 : 0; } }
+    // 1.7.3.49: the built-in neural suppressor, the voice clean-up's other noise mode. Off by default, so a fresh
+    // install and an upgrade sound exactly as they did. It follows the clean-up: with the clean-up off there is none.
+    // 1.7.3.50: one suppressor at a time, and the decision sits next to the copy it changes. 1.7.3.49 zeroed the amount
+    // AFTER `s->params = p`, so the copy the filter ran kept the app's value (the presets carry 4, 6 and 12 dB) and the
+    // spectral reducer ran underneath the neural stage on every preset: two suppressors in series, which is what he
+    // heard as "it only works when the preset is Custom". There is now nothing between the decision and the copy.
+    /* 1.7.3.51, his rule: the neural stage runs only while the voice clean-up is Off. A clean-up that is on means no
+       neural stage, whatever the preset's dB says, so two suppressors can never run on one signal; and the stage never
+       touches a preset. The amount is forced to 0 as well (mm_stages_noise_db), as the second guard. */
+    s->neural = (ReadDwordFrom(key, L"NeuralNoise", 0) != 0 && !p.on) ? 1 : 0;
+    p.noise_db = mm_stages_noise_db((int)s->neural, p.noise_db);
+    /* 1.7.3.51: the high-band split (on unless the key says otherwise) and the mix (0 = the model alone). */
+    s->neuralSplit = ReadDwordFrom(key, L"NeuralSplit", 1) != 0 ? 1 : 0;
+    { DWORD mx = ReadDwordFrom(key, L"NeuralMix", 0); s->neuralMix = mx > 100 ? 100 : (DWORD)mx; }
     s->params = p;
     MMSettings& m = s->set;
     m.eq.on = ReadDwordFrom(key, L"EqOn", 0) == 1;
@@ -283,7 +305,7 @@ static void LoadSnapFrom(const wchar_t* key, Snap* s) {
     // 1.7.3.41: the rule lives in apo/mm_stages.h so the tests apply the same one. Bit 4 used to clear s->chainOn, which
     // the sample loop stopped reading in 1.7.3.32, so the bit gated nothing; it now clears the stage switches instead.
     s->stages = ReadDwordFrom(key, L"Stages", 7);
-    mm_stages_apply(s->stages, &s->mono, &s->params, &m);
+    { int neural = (int)s->neural; mm_stages_apply(s->stages, &s->mono, &s->params, &m, &neural); s->neural = (DWORD)neural; }
     s->chainOn = m.eq.on || m.dyn.comp_on || m.sib.on || m.hum.on;
     // 1.7.3.31: the app's volume, which the own mic filter never applied before (it only reached the cable path).
     { DWORD gp = ReadDwordFrom(key, L"GainPercent", 100);
@@ -327,6 +349,10 @@ public:
            on 0x7f-poisoned memory and +701803 ms on 0x01. Zeroed, the chain takes the documented 1.5 ms default and
            the voice stage the unconfigured fallback, which is exactly the 17.146 ms 1.7.3.42 reports. */
         memset(&m_chain, 0, sizeof m_chain);
+        /* 1.7.3.49: the neural stage. Zeroed here like the chain: it holds no state that a block builds, and GetLatency
+           may read its delay before the first block. Its model states are created in LockForProcess, on a control
+           thread, because creating them allocates. */
+        memset(&m_nr, 0, sizeof m_nr);
         /* 1.7.3.43: the voice stage is NOT zeroed here. Zeroing it in the constructor changes what the first blocks
            sound like (measured: the shell null test against 1.7.3.42 goes from max |old - new| = 0.0 to 0.13 with
            the mono mix no longer applied in 12 scenarios), because the stage is built on the sound thread at the top
@@ -350,6 +376,8 @@ public:
         bool stopped = StopWorker();
         ApoLog("APO object destroyed; address low", (DWORD)(UINT_PTR)this);
         if (stopped) { delete[] m_scratch; for (int k = 0; k < m_retiredN; k++) delete[] m_retired[k]; }
+        /* 1.7.3.49: the neural model's states. Freed only when the worker is not inside the object, like the buffers. */
+        if (stopped) mmnr_release(&m_nr);
         InterlockedDecrement(&g_locks);
     }
 
@@ -357,7 +385,50 @@ public:
     void ReportStats() {
         ApoLog("UnlockForProcess; blocks / fallbacks / peak in x1000 / peak out x1000", m_blocks, m_fallbacks, (DWORD)(m_peakIn * 1000), (DWORD)(m_peakOut * 1000));
         if (m_loggedBlock) ApoLog("first block seen; flags / frames / same buffer in,out / safe mode", m_firstFlags, m_firstFrames, m_firstSame, m_safeMode);
+        /* 1.7.3.54: one line, plain numbers, for the log he already knows how to produce. It is what tells a filter problem
+           from a machine stall: if the worst block is far under the period, the filter was never late and the stream was
+           starved by something else. */
+        if (m_blocks)
+        {
+            { char t[200]; int n = 0;
+              auto put = [&](const char* s) { while (*s && n < 180) t[n++] = *s++; };
+              auto putd = [&](unsigned long long v) { char d[24]; int k = 0; if (!v) d[k++] = '0'; while (v) { d[k++] = (char)('0' + (v % 10)); v /= 10; } while (k) t[n++] = d[--k]; };
+              put("block time: period "); putd((unsigned long long)(m_periodUs + 0.5));
+              put(" us, "); putd(m_blocks); put(" blocks, worst ");
+              putd((unsigned long long)(m_worstBlockUs + 0.5)); put(" us of filter time plus ");
+              putd((unsigned long long)(m_worstChainUs + 0.5)); put(" us waiting on a plugin, ");
+              putd(m_slowBlocks); put(" over half a period, last window worst ");
+              putd((unsigned long long)(m_recentWorstBlockUs + 0.5)); put(" us plus ");
+              putd((unsigned long long)(m_recentWorstChainUs + 0.5)); put(" us");
+              t[n] = 0;
+              ApoLogText(t); }
+        }
         if (m_blocks && !m_endpointOff) { LiveSet(L"LiveBlocks", m_blocks); LiveSet(L"LivePeakInX1000", (DWORD)(m_peakIn * 1000)); LiveSet(L"LivePeakOutX1000", (DWORD)(m_peakOut * 1000)); LiveSet(L"LiveFallbacks", m_fallbacks); }
+        /* 1.7.3.49: what the neural stage did on this stream, for diagnose: whether it ran, and the delay it added. */
+        if (!m_endpointOff) {
+            LiveSet(L"LiveNeural", m_neural ? 1 : 0);
+            LiveSet(L"LiveNeuralDelay", m_neural ? m_neuralDelay : 0);
+            LiveSet(L"LiveNeuralResampled", m_neural ? m_neuralResampled : 0);
+            /* 1.7.3.50: the amount the filter REALLY ran, in tenths of a dB, so diagnose can say what happened rather
+               than what the app meant: 0 while the neural stage is on, the app's value otherwise. */
+            LiveSet(L"LiveNeuralNoiseDbX10", (DWORD)(m_params.noise_db * 10.0 + 0.5));
+            LiveSet(L"LiveNeuralSplit", m_neuralSplit);
+            /* 1.7.3.52: the block time, and how many blocks took longer than half a 10 ms period. */
+            LiveSet(L"LiveWorstBlockUs", (DWORD)(m_worstBlockUs + 0.5));
+            LiveSet(L"LiveSlowBlocks", m_slowBlocks);
+            /* 1.7.3.53: the late-block fallback, counted: blocks passed through, frames dropped at the cap, and the
+               most model output ever queued. His machine, his numbers. */
+            LiveSet(L"LivePeriodUs", (DWORD)(m_periodUs + 0.5));
+            LiveSet(L"LiveBlockCount", m_blocks);
+            LiveSet(L"LiveNeuralMix", m_neuralMix);
+        }
+        if (m_neural && !m_loggedNeural) {
+            m_loggedNeural = true;
+            ApoLog("neural noise suppression on; delay in samples / block frames / rate / resampled", m_neuralDelay, m_maxFrames, (DWORD)m_dspRate, m_neuralResampled);
+        } else if (!m_neural && m_loggedNeural) {
+            m_loggedNeural = false;
+            ApoLog("neural noise suppression off", 0, 0, 0, 0);
+        }
     }
     // Which settings this filter instance uses (1.5.8):
     //  - ActiveEndpoint (written by the app, no admin needed) names the microphone the user picked.
@@ -382,6 +453,18 @@ public:
             HKEY h;
             if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, prof, 0, KEY_READ, &h) == ERROR_SUCCESS) { RegCloseKey(h); key = prof; s->profileUsed = 1; }
         }
+        /* 1.7.3.56: which key this instance read, in full, in the log. Diagnose prints the same path, so the two can be
+           compared without guessing which profile a running filter is using. */
+        if (!m_loggedKey) {
+            m_loggedKey = true;
+            char line[420]; int n = 0;
+            const char* a = "settings key read: "; for (int i = 0; a[i] && n < 40; i++) line[n++] = a[i];
+            for (int i = 0; key[i] && n < 400; i++) line[n++] = (char)(key[i] < 128 ? key[i] : '?');
+            const char* b = s->profileUsed ? " (per-microphone)" : " (global: this microphone has no profile key)";
+            for (int i = 0; b[i] && n < 415; i++) line[n++] = b[i];
+            line[n] = 0;
+            ApoLogText(line);
+        }
         LoadSnapFrom(key, s);
         s->vstOn = ReadApoDword(L"VstHostOn", 0) == 1;
         /* 1.7.3.48: the wait budget he can set. Read as a signed int so an absent value (-1) and a zero both come out as
@@ -393,6 +476,9 @@ public:
         m_safeMode = sn.safe != 0; m_params = sn.params; m_set = sn.set; m_chainOn = sn.chainOn != 0; m_mono = sn.mono != 0;
         m_wl = sn.wl; m_wr = sn.wr; m_demo = sn.demo; m_endpointOff = sn.endpointOff != 0; m_profileUsed = sn.profileUsed != 0;
         m_waitMs = sn.waitMs;
+        m_neural = sn.neural != 0;
+        m_neuralSplit = sn.neuralSplit != 0 ? 1 : 0;
+        m_neuralMix = sn.neuralMix;
     }
     // Live reload: a worker thread (never the sound thread) re-reads the registry twice a second; when something changed it publishes the new
     // settings, and the sound thread picks them up at the start of its next block (seqlock: an odd number means "being written").
@@ -488,6 +574,33 @@ public:
             }
             if ((++ticks % 4) == 0 && m_blocks && !m_endpointOff) {  // only the active microphone reports, so two installed filters never fight over the Live values  // every ~2 s, off the sound thread
                 LiveSet(L"LiveBlocks", m_blocks); LiveSet(L"LivePeakInX1000", (DWORD)(m_peakIn * 1000)); LiveSet(L"LivePeakOutX1000", (DWORD)(m_peakOut * 1000)); LiveSet(L"LiveFallbacks", m_fallbacks);
+                /* 1.7.3.56: the stage figures and the block-time figures are published HERE, every two seconds, not only at
+                   UnlockForProcess. 1.7.3.55 wrote them once, when the stream stopped, so a log taken while he was hearing
+                   the filter described the last stream that had ENDED. That is what made LiveNeural read 0 in his log while
+                   he was hearing suppression: the field was stale, not the stage. */
+                LiveSet(L"LiveNeural", m_neural ? 1 : 0);
+                /* 1.7.3.56: three separate facts, because every confusion on 23 Dec was between them.
+                   LiveNeural        what the filter was last TOLD (the loaded setting)
+                   LiveNeuralRunning what the neural stage is doing on the sound thread right now
+                   LiveLoadedOn/Neural the values this instance actually loaded, which can differ from the registry now */
+                LiveSet(L"LiveNeuralRunning", mmnr_active(&m_nr) ? 1 : 0);
+                LiveSet(L"LiveLoadedNeural", m_neural ? 1 : 0);
+                LiveSet(L"LiveLoadedOn", m_params.on ? 1 : 0);
+                LiveSet(L"LiveProfileUsed", m_profileUsed ? 1 : 0);
+                LiveSet(L"LiveNeuralDelay", m_neural ? m_neuralDelay : 0);
+                LiveSet(L"LiveNeuralNoiseDbX10", (DWORD)(m_params.noise_db * 10.0 + 0.5));
+                LiveSet(L"LiveNeuralSplit", m_neuralSplit);
+                LiveSet(L"LiveNeuralMix", m_neuralMix);
+                LiveSet(L"LivePeriodUs", (DWORD)(m_periodUs + 0.5));
+                LiveSet(L"LiveBlockCount", m_blocks);
+                LiveSet(L"LiveWorstBlockUs", (DWORD)(m_worstBlockUs + 0.5));
+                LiveSet(L"LiveWorstChainUs", (DWORD)(m_worstChainUs + 0.5));
+                LiveSet(L"LiveSlowBlocks", m_slowBlocks);
+                LiveSet(L"LiveBlocksRecent", m_recentBlocks);
+                LiveSet(L"LiveWorstBlockRecentUs", (DWORD)(m_recentWorstBlockUs + 0.5));
+                LiveSet(L"LiveWorstChainRecentUs", (DWORD)(m_recentWorstChainUs + 0.5));
+                LiveSet(L"LiveSlowBlocksRecent", m_recentSlowBlocks);
+                m_recentWorstBlockUs = 0.0; m_recentWorstChainUs = 0.0; m_recentSlowBlocks = 0; m_recentBlocks = 0;
                 { DWORD blocks = 0, misses = 0; for (int i = 0; i < 4; i++) { blocks += m_vst[i].blockSum + m_vst[i].vc.blocks; misses += m_vst[i].missSum + m_vst[i].vc.totalMisses; }
                   LiveSet(L"LiveVstBlocks", blocks); LiveSet(L"LiveVstMisses", misses); }
 #if MM_CHAIN_HUM_MODE != 1
@@ -1083,7 +1196,13 @@ public:
         if (m_stageSeq != q) return;  // being rewritten: try again next block
         m_seenSeq = q;
         ApplyFields(t);
-        if (!m_passthrough) { for (UINT32 c = 0; c < m_channels && c < 8; c++) mmv_set(&m_voice[c], &m_params, m_rate); mm_chain_set(&m_chain, &m_set, (float)m_rate); }
+        if (!m_passthrough) {
+            for (UINT32 c = 0; c < m_channels && c < 8; c++) mmv_set(&m_voice[c], &m_params, m_rate);
+            mm_chain_set(&m_chain, &m_set, (float)m_rate);
+            /* 1.7.3.49: the neural switch, applied the way every other setting is: on the sound thread, at the top of a
+               block. mmnr_set does no allocation; the model was created in LockForProcess. */
+            { MMNrParams np; np.on = (int)m_neural; np.split = (int)m_neuralSplit; np.mix_pct = (int)m_neuralMix; mmnr_set(&m_nr, &np, m_rate, m_maxFrames); }
+        }
     }
     // The object's own reference count. Windows reaches it through the inner unknown when the object is aggregated,
     // and through the object itself when it is not.
@@ -1133,6 +1252,10 @@ public:
             // 1.7.3.25: this zeroes the hum canceler too (mm_chain_set rebuilds it from zero state), so a device
             // change or a stream restart starts it over instead of carrying a lock from the previous device.
             memset(&m_chain, 0, sizeof m_chain); mm_chain_set(&m_chain, &m_set, (float)m_rate);
+            /* 1.7.3.49: the neural stage starts over too, so a stream that restarts does not carry the noise estimate of
+               the room it was in a moment ago. Its buffers and the model's own state are cleared; the model itself is
+               kept, because creating it allocates. */
+            mmnr_clear(&m_nr);
         }
         return S_OK;
     }
@@ -1154,6 +1277,12 @@ public:
             if (m_params.on || (m_voiceReady && mmv_active(&m_voice[0]))) {
                 frames += (m_voiceReady && m_voice[0].configured) ? mmv_latency(&m_voice[0])
                           : (MMV_N - 1) + (m_params.declick ? MMV_CLICK_LOOKAHEAD : 0) + (int)(0.005 * rate);
+            }
+            /* 1.7.3.49: the neural suppressor's own delay, which is the model's frame (10 ms at 48 kHz) plus the
+               resampler when the stream is not 48 kHz. Reported before the stage has been built too, from the same
+               rule (mmnr_delay_for), so the engine is never told zero for a stream that will be delayed. */
+            if (m_neural || mmnr_active(&m_nr)) {
+                frames += m_nr.configured ? mmnr_latency(&m_nr) : mmnr_delay_for(m_rate, m_maxFrames);
             }
             *pTime = (HNSTIME)((long long)frames * 10000000LL / (long long)rate);
         }
@@ -1263,6 +1392,10 @@ public:
            of its life: no settings thread, no VST host, nothing in the logs, and the window still saying VST is on. A
            second lock is now taken as what it is, a restart: the old worker is stopped and a new one starts. */
         ApoLog("LockForProcess called; already locked (1 = a restart)", m_locked ? 1 : 0, 0, 0, 0);
+        /* 1.7.3.56: the instrument window starts at the lock, so every figure the log and diagnose print describes THIS
+           stream. Peaks are the running maximum over the stream, not the last block's. */
+        m_worstBlockUs = 0.0; m_worstChainUs = 0.0; m_slowBlocks = 0; m_peakIn = 0.0f; m_peakOut = 0.0f;
+        m_recentWorstBlockUs = 0.0; m_recentWorstChainUs = 0.0; m_recentSlowBlocks = 0; m_recentBlocks = 0;
         if (m_locked) {
             /* 1.7.3.46: a re-lock on the SAME format keeps the worker and its hosts. Windows re-locks on a volume change,
                a device switch or another app opening a stream, and it does not always unlock first (the 1.7.3.43 note),
@@ -1323,6 +1456,12 @@ public:
                thread re-initialises the DSP at the top of its next block, the way TakeNewSettings applies everything
                else. */
             m_dspRate = rate; m_dspChannels = fmtCh;
+            /* 1.7.3.49: the neural model's states are created here, on a control thread, before this stream runs. The
+               sound thread only ever resets them (mm_rnnoise_reset allocates nothing), so nothing allocates on the
+               sound path. If this fails the states stay NULL and the stage passes the sound through rather than
+               suppressing it, which the log says. */
+            if (!mmnr_prepare(&m_nr, (int)(fmtCh < 8 ? fmtCh : 8)))
+                ApoLog("the neural suppressor could not be created for this stream; the stage passes the sound through (channels)", fmtCh, 0, 0, 0);
             InterlockedExchange(&m_dspPending, 1);
         }
         m_maxFrames = ppIn[0] ? ppIn[0]->u32MaxFrameCount : 0;   /* 1.7.3.33: the real block size, for the VST host */
@@ -1444,8 +1583,15 @@ public:
         if ((m_seenSeq != 0 || m_selfLoaded) && InterlockedExchange(&m_dspPending, 0)) {
             for (UINT32 c = 0; c < m_dspChannels && c < 8; c++) mmv_set(&m_voice[c], &m_params, m_dspRate);
             memset(&m_chain, 0, sizeof m_chain);
+            /* 1.7.3.49: the neural stage is configured here, on the sound thread, the way the chain is: a new format
+               clears it, and the block size the engine registered decides how much it has to hold back. */
+            { MMNrParams np; np.on = (int)m_neural; np.split = (int)m_neuralSplit; np.mix_pct = (int)m_neuralMix; mmnr_set(&m_nr, &np, m_dspRate, m_maxFrames); }
             mm_chain_set(&m_chain, &m_set, (float)m_dspRate);
             m_voiceReady = true;
+            /* 1.7.3.49: the neural stage's figures are recorded here and logged and published from UnlockForProcess
+               (ReportStats), because nothing on this path may write a file or the registry. */
+            m_neuralDelay = (DWORD)mmnr_latency(&m_nr);
+            m_neuralResampled = (DWORD)(m_nr.resample ? 1 : 0);
         }
         for (UINT32 i = 0; i < nOut && i < nIn; i++) {
             APO_CONNECTION_PROPERTY* in = ppIn[i];
@@ -1484,7 +1630,24 @@ public:
                 // in-place APO: input and output share this buffer, float32 interleaved
                 float* b = (float*)(UINT_PTR)in->pBuffer;
                 if (guard) memcpy(buf, b, n * sizeof(float));
-                mma_process(b, frames, ch, m_mono, m_wl, m_wr, m_set.gain, &m_params, m_voice, &m_chain);
+                /* 1.7.3.52: how long this block took, so a dropout can be told apart from the engine's own scheduling.
+                   He reports the microphone cutting in and out while another program loads; the filter's own cost is
+                   measured here and published for diagnose, so the next report has a number instead of a guess. Two
+                   reads of the performance counter per block, no allocation and no lock. */
+                { LARGE_INTEGER t0, t1; double us;
+                  /* 1.7.3.54: the period the engine gave us, for the log line and the counters below. */
+                  m_periodUs = m_rate > 0.0 ? (double)frames * 1000000.0 / m_rate : 0.0;
+                  QueryPerformanceCounter(&t0);
+                  mma_process(b, frames, ch, m_mono, m_wl, m_wr, m_set.gain, &m_params, m_voice, &m_chain, &m_nr);
+                  QueryPerformanceCounter(&t1);
+                  { static LARGE_INTEGER freq; if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+                    us = (double)(t1.QuadPart - t0.QuadPart) * 1000000.0 / (double)(freq.QuadPart ? freq.QuadPart : 1);
+                    if (us > m_worstBlockUs) m_worstBlockUs = us;
+                    /* 1.7.3.54: a block is "over half its period" when the filter's own work for it took more than half
+                       the time the engine gave it. Counted against the period, not a fixed 5 ms, so the figure means the
+                       same at every sample rate and block size. */
+                    if (m_periodUs > 0.0 && us > 0.5 * m_periodUs) { m_slowBlocks++; m_recentSlowBlocks++; }
+                    if (us > m_recentWorstBlockUs) m_recentWorstBlockUs = us; } }
                 if (guard) {
                     // safe fallback: if the result is silent or not a number while the input was not, give the input back unchanged
                     float pin = 0, pout = 0; bool bad = false;
@@ -1494,12 +1657,18 @@ public:
                         if (b[k] != b[k] || y > 1000.0f) bad = true;
                     }
                     if (bad || (pin > 0.001f && pout < 0.0000001f)) { memcpy(b, buf, n * sizeof(float)); m_fallbacks++; }
-                    ++m_blocks; m_peakIn = pin; m_peakOut = pout; // no registry or file writes here: reported in UnlockForProcess
+                    /* 1.7.3.56: a running maximum over the stream, not the last block's peak. The last block's value made
+                       LivePeakOut read 0 whenever the final block happened to be quiet, which is how a report of "peak out
+                       0" got read as a broken filter. */
+                    ++m_blocks; m_recentBlocks++;
+                    if (pin > m_peakIn) m_peakIn = pin;
+                    if (pout > m_peakOut) m_peakOut = pout; // no registry or file writes here: reported in UnlockForProcess
                 }
                 // 1.6.0: through the VST host and back. A few ms at most; late or bad answers keep the dry sound (see mm_vst_link.h)
                 // 1.7.3.40: the block goes through every ready slot, in the chain's order. Each slot has its own process,
                 // its own block and its own miss count, so a slot that is late or gone keeps the dry sound for itself
                 // and the rest of the chain carries on.
+                unsigned blockWaitUs = 0;   /* 1.7.3.56: time this block spent waiting on the plugins */
                 int order[4]; int slots = ChainNow(order);
                 /* 1.7.3.40: how many slots are really running decides the budget share, not how many places the chain has,
                    so one plugin in a four-place chain gets the whole budget instead of a quarter of it. */
@@ -1545,11 +1714,13 @@ public:
                             turned++;
                             VstPollDone(v.done, mmchain_deadline(t0, budget, turned, live));
                             got = mmvl_collect(v.sh, &v.vc, q, b, frames, ch);
-                            if (got > 0) {
-                                LONGLONG d = QpcNow() - ts;
-                                unsigned us = d <= 0 ? 0 : (unsigned)(((unsigned long long)d * usPerUs) >> 32);
-                                mmvs_add(&v.ans, us);
-                            }
+                            /* 1.7.3.56: the wait is counted whether or not the host answered inside the deadline, so a
+                               block that waited the whole budget and missed is in the figure. That is the number the
+                               block-time line reports apart from the filter's own time. */
+                            { LONGLONG d = QpcNow() - ts;
+                              unsigned us = d <= 0 ? 0 : (unsigned)(((unsigned long long)d * usPerUs) >> 32);
+                              blockWaitUs += us;
+                              if (got > 0) mmvs_add(&v.ans, us); }
                         }
                         switch (mmchain_verdict(q, got, missesBefore)) {
                         case MMCHAIN_RESYNC:
@@ -1566,6 +1737,9 @@ public:
                         }
                         mmguard_release(&v.busy);
                     }
+                    /* 1.7.3.56: this block's wait on the plugins, kept apart from the filter's own time. */
+                    if ((double)blockWaitUs > m_worstChainUs) m_worstChainUs = (double)blockWaitUs;
+                    if ((double)blockWaitUs > m_recentWorstChainUs) m_recentWorstChainUs = (double)blockWaitUs;
                 }
             }
             else if (!m_passthrough && !m_endpointOff && (in->u32BufferFlags & BUFFER_VALID)) {
@@ -1606,6 +1780,7 @@ private:
     Face m_face[kMaxFaces]; UINT32 m_faceCount = 0;
     Snap m_last, m_stage; volatile LONG m_stageSeq = 0; LONG m_seenSeq = 0; HANDLE m_thread = 0, m_stopEv = 0, m_workerDone = 0; bool m_workerStuck = false, m_stuckNoted = false; double m_rate = 48000; DWORD m_demo = 0;
     wchar_t m_myGuid[80]; bool m_endpointOff = false, m_profileUsed = false;
+    bool m_loggedKey = false;   // 1.7.3.56: the settings key is logged once per filter instance, not on every poll
     InnerUnknown m_inner; IUnknown* m_outer; long m_ref; UINT32 m_channels; unsigned m_maxFrames = 0; bool m_locked; bool m_safeMode; bool m_passthrough; bool m_mono = false; bool m_chainOn = false; /* 1.7.3.43: the safety buffer, published as one pair through m_scratchSeq (odd while it is being rebuilt). Buffers that
        are replaced are kept here and freed only in the destructor, because a block may still be holding one. */
     static const int RetiredMax = 8;
@@ -1614,6 +1789,15 @@ private:
     double m_dspRate; UINT32 m_dspChannels;
     float* m_scratch; float* m_retired[RetiredMax]; size_t m_retiredCap[RetiredMax]; unsigned m_retiredAt[RetiredMax]; int m_retiredN; size_t m_scratchFloats; UINT32 m_scratchChannels; volatile LONG m_reconfiguring; volatile LONG m_scratchSeq; unsigned m_blocks = 0; bool m_loggedBlock = false; UINT32 m_firstFlags = 0, m_firstFrames = 0; bool m_firstSame = false; float m_peakIn = 0, m_peakOut = 0; DWORD m_fallbacks = 0; MMChain m_chain; MMSettings m_set; float m_wl = 0.5f, m_wr = 0.5f;
     MMVoice m_voice[8]; MMVoiceParams m_params; bool m_voiceReady; bool m_selfLoaded;
+    MMNr m_nr; DWORD m_neural = 0; bool m_loggedNeural = false; DWORD m_neuralDelay = 0, m_neuralResampled = 0;
+    DWORD m_neuralSplit = 1, m_neuralMix = 0;   // 1.7.3.51: the high-band split and the mix, as the filter runs them
+    double m_worstBlockUs = 0.0; DWORD m_slowBlocks = 0;   // 1.7.3.52: block time, for diagnose
+    double m_periodUs = 0.0;
+    /* 1.7.3.56: the instrument window. m_worstBlockUs, m_worstChainUs and m_slowBlocks are since LockForProcess (reset
+       there); the m_recent* set is the same measurement over the last publish window, about two seconds. His log had 10989
+       blocks and a worst block carried over from an older stream, so "worst" described a stream that had stopped. */
+    double m_worstChainUs = 0.0, m_recentWorstBlockUs = 0.0, m_recentWorstChainUs = 0.0;
+    DWORD m_recentSlowBlocks = 0, m_recentBlocks = 0;
     /* 1.7.3.46: the deferred close. m_noStreamAt is when the last stream ended (never 0, so it is always a deadline);
        m_warmState is 0 while a stream is live, 1 while the hosts are kept warm, and 2 when the worker has taken the close
        and is on its way out. The worker moves 1 -> 2 with an InterlockedCompareExchange and the lock moves any state -> 0

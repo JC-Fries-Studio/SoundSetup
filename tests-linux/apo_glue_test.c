@@ -55,7 +55,7 @@ static double stage_gain(const MMSettings* s, const MMVoiceParams* vp, double f,
             tb[i] = (float)(amp * sin(2.0 * 3.14159265358979 * f * t));
         }
         memcpy(tr, tb, sizeof(float) * n);
-        mma_process(tb, n, 1, 0, 0.5f, 0.5f, 1.0f, vp, vv, &ch);
+        mma_process(tb, n, 1, 0, 0.5f, 0.5f, 1.0f, vp, vv, &ch, 0);
     }
     {   /* the last second, by which time every stage has settled */
         double a = tone(tr, n, f, rate), o = tone(tb, n, f, rate);
@@ -74,7 +74,7 @@ static double gain_peak(const MMSettings* s, const MMVoiceParams* vp, float gain
     for (i = 0; i < 8; i++) mmv_set(&vv[i], vp, 48000.0);
     for (b = 0; b < 3; b++) {
         for (i = 0; i < 48000; i++) tb[i] = (float)(amp * sin(2.0 * 3.14159265358979 * 1000.0 * (double)(b * 48000 + i) / 48000.0));
-        mma_process(tb, 48000, 1, 0, 0.5f, 0.5f, gain, vp, vv, &ch);
+        mma_process(tb, 48000, 1, 0, 0.5f, 0.5f, gain, vp, vv, &ch, 0);
     }
     for (i = 0; i < 48000; i++) { double v = tb[i] < 0 ? -tb[i] : tb[i]; if (v > pk) pk = v; }
     return pk;
@@ -89,38 +89,38 @@ int main(void) {
     /* 1. nothing on: the sound is untouched, bit for bit (the chain is configured, as the filter always configures it) */
     memset(&chain, 0, sizeof chain); mm_chain_set(&chain, &s, 48000.0f);
     fill(2, 0);
-    mma_process(buf, N, 2, 0, 0.5f, 0.5f, 1.0f, &vp, voice, &chain);
+    mma_process(buf, N, 2, 0, 0.5f, 0.5f, 1.0f, &vp, voice, &chain, 0);
     check(same_delayed(buf, ref, N, 2, 0, 72) && same_delayed(buf, ref, N, 2, 1, 72),
           "everything off leaves the sound unchanged, only 1.5 ms (72 samples) later, the delay it now always has");
 
     /* 2. mono, equal weights: both channels identical, left-only tone becomes half amplitude */
     fill(2, 1);
-    mma_process(buf, N, 2, 1, 0.5f, 0.5f, 1.0f, &vp, voice, &chain);
+    mma_process(buf, N, 2, 1, 0.5f, 0.5f, 1.0f, &vp, voice, &chain, 0);
     { int same = 1; for (i = 72; i < N; i++) if (buf[2*i] != buf[2*i+1]) same = 0;   /* the first 72 frames are still the previous block's */
       check(same, "mono: left and right are identical");
       check(fabs(rms(buf, N, 2, 0, 0) - 0.5 / sqrt(2.0) * 0.5) < 0.002, "mono: left-only tone is mixed at half level"); }
 
     /* 3. mono, left only weights */
     fill(2, 0);
-    mma_process(buf, N, 2, 1, 1.0f, 0.0f, 1.0f, &vp, voice, &chain);
+    mma_process(buf, N, 2, 1, 1.0f, 0.0f, 1.0f, &vp, voice, &chain, 0);
     { int ok = 1; for (i = 72; i < N; i++) if (fabsf(buf[2*i] - ref[2*(i-72)]) > 1e-6f || fabsf(buf[2*i+1] - ref[2*(i-72)]) > 1e-6f) ok = 0;
       check(ok, "mono: left-only mode copies the left channel to both"); }
 
     /* 4. one channel (true mono mic): mono flag does nothing harmful */
     fill(1, 0);
-    mma_process(buf, N, 1, 1, 0.5f, 0.5f, 1.0f, &vp, voice, &chain);
+    mma_process(buf, N, 1, 1, 0.5f, 0.5f, 1.0f, &vp, voice, &chain, 0);
     check(same_delayed(buf, ref, N, 1, 0, 72), "single channel stays unchanged, 72 samples later");
 
     /* 5. equalizer preamp +6 dB through the chain, stereo, no mono */
     fill(2, 0); for (i = 0; i < N * 2; i++) { buf[i] *= 0.4f; ref[i] *= 0.4f; }
     s.eq.on = 1; s.eq.preamp_db = 6; memset(&chain, 0, sizeof chain); mm_chain_set(&chain, &s, 48000.0f);
-    mma_process(buf, N, 2, 0, 0.5f, 0.5f, 1.0f, &vp, voice, &chain);
+    mma_process(buf, N, 2, 0, 0.5f, 0.5f, 1.0f, &vp, voice, &chain, 0);
     { double g = rms(buf, N, 2, 0, 24000) / rms(ref, N, 2, 0, 24000);
       check(g > 1.9 && g < 2.1, "chain: +6 dB preamp doubles the level (about x2)"); }
 
     /* 6. six channels with the chain: no crash, all samples finite, channels past 6 untouched */
     { unsigned c; int ok = 1; fill(6, 0); memset(&chain, 0, sizeof chain); mm_chain_set(&chain, &s, 48000.0f);
-      mma_process(buf, N, 6, 1, 0.5f, 0.5f, 1.0f, &vp, voice, &chain);
+      mma_process(buf, N, 6, 1, 0.5f, 0.5f, 1.0f, &vp, voice, &chain, 0);
       for (i = 0; i < N * 6; i++) if (!isfinite(buf[i])) ok = 0;
       for (c = 1; c < 6; c++) if (fabsf(buf[24100*6+c] - buf[24100*6]) > 1e-6f) { ok = 0; printf("  ch%u %g vs %g\n", c, buf[24100*6+c], buf[24100*6]); }
       check(ok, "6 channels: finite, mono copies one value to all channels"); }
@@ -128,7 +128,7 @@ int main(void) {
     /* 7. limiter: loud input never exceeds 1.0 */
     { int ok = 1; unsigned i2; fill(2, 0); for (i2 = 0; i2 < N * 2; i2++) buf[i2] *= 4.0f;
       s.dyn.comp_on = 1; memset(&chain, 0, sizeof chain); mm_chain_set(&chain, &s, 48000.0f);
-      mma_process(buf, N, 2, 0, 0.5f, 0.5f, 1.0f, &vp, voice, &chain);
+      mma_process(buf, N, 2, 0, 0.5f, 0.5f, 1.0f, &vp, voice, &chain, 0);
       for (i2 = 24000 * 2; i2 < N * 2; i2++) if (fabsf(buf[i2]) > 1.0f) ok = 0;
       check(ok, "limiter keeps loud sound under full scale"); }
 
@@ -137,7 +137,7 @@ int main(void) {
       s.eq.on = 1; s.dyn.comp_on = 1; vp.on = 1; vp.highpass_hz = 80; vp.noise_db = -50; vp.gate_on = 1; vp.gate_db = -55; vp.declick = 1;
       memset(&chain, 0, sizeof chain); mm_chain_set(&chain, &s, 48000.0f);
       buf[100] = NAN; buf[101] = 1e30f; buf[5000 * 2 + 1] = -1e30f;
-      mma_process(buf, N, 2, 0, 0.5f, 0.5f, 1.0f, &vp, voice, &chain);
+      mma_process(buf, N, 2, 0, 0.5f, 0.5f, 1.0f, &vp, voice, &chain, 0);
       int ok = 1; for (unsigned i2 = 0; i2 < N * 2; i2++) if (!isfinite(buf[i2])) ok = 0;
       check(ok, "garbage samples cleaned: the whole block stays finite");
       ok = 1; for (unsigned i3 = 12000 * 2; i3 < N * 2; i3++) if (!isfinite(buf[i3]) || fabsf(buf[i3]) > 1.0f) ok = 0;
@@ -156,7 +156,7 @@ int main(void) {
       }
       memset(&s, 0, sizeof s); s.hum.on = 1; s.hum.base_hz = 60;
       memset(&chain, 0, sizeof chain); mm_chain_set(&chain, &s, 48000.0f);
-      for (int b = 0; b < 4; b++) mma_process(hb + (size_t)b * 48000, 48000, 1, 0, 0.5f, 0.5f, 1.0f, &vp, voice, &chain);
+      for (int b = 0; b < 4; b++) mma_process(hb + (size_t)b * 48000, 48000, 1, 0, 0.5f, 0.5f, 1.0f, &vp, voice, &chain, 0);
       double d60 = 20.0 * log10((tone(hb + 3 * 48000, 48000, 60.0, 48000) + 1e-12) / (tone(hr + 3 * 48000, 48000, 60.0, 48000) + 1e-12));
       double d300 = 20.0 * log10((tone(hb + 3 * 48000, 48000, 300.0, 48000) + 1e-12) / (tone(hr + 3 * 48000, 48000, 300.0, 48000) + 1e-12));
       printf("hum stage through the APO loop: 60 Hz %+.1f dB, 300 Hz %+.1f dB\n", d60, d300);
@@ -264,7 +264,7 @@ int main(void) {
                 float v = (float)(0.25 * sin(2.0 * 3.14159265358979 * 1000.0 * (double)(b * 48000 + i) / 48000.0));
                 mb[2 * i] = v; mb[2 * i + 1] = v;
             }
-            mma_process(mb, 48000, 2, 1, 0.5f, 0.5f, 4.0f, &off, vv, &ch);
+            mma_process(mb, 48000, 2, 1, 0.5f, 0.5f, 4.0f, &off, vv, &ch, 0);
         }
         for (i = 0; i < 48000; i++) { double v = mb[2 * i] < 0 ? -mb[2 * i] : mb[2 * i]; if (v > pk) pk = v; }
         printf("mono, 400 percent, 0.25 input through the APO loop: peak %.3f (hard clip would be 1.000, the soft knee 0.976)\n", pk);
@@ -287,7 +287,7 @@ int main(void) {
                 float v = (float)(0.25 * sin(2.0 * 3.14159265358979 * 1000.0 * (double)(b2 * 48000 + i2) / 48000.0));
                 sb[2 * i2] = v; sb[2 * i2 + 1] = v;
             }
-            mma_process(sb, 48000, 2, 1, 0.5f, 0.5f, 1.0f, &on, vv, &ch);
+            mma_process(sb, 48000, 2, 1, 0.5f, 0.5f, 1.0f, &on, vv, &ch, 0);
             if (b2 >= 2) for (i2 = 1; i2 < 48000; i2++) {
                 double d = fabs((double)sb[2 * i2] - (double)sb[2 * (i2 - 1)]);
                 if (d > worst) { worst = d; at = (int)i2; }
@@ -313,7 +313,7 @@ int main(void) {
             int mono = 1;
             vp = off;
             s2 = base;
-            mm_stages_apply(stages, &mono, &vp, &s2);
+            mm_stages_apply(stages, &mono, &vp, &s2, 0);
             memset(&ch, 0, sizeof ch); memset(&vv, 0, sizeof vv);
             mm_chain_set(&ch, &s2, 48000.0f);
             for (i3 = 0; i3 < 8; i3++) mmv_set(&vv[i3], &vp, 48000.0);
@@ -323,7 +323,7 @@ int main(void) {
                     float v = (float)(0.1 * sin(2.0 * 3.14159265358979 * 1000.0 * (double)(b3 * 48000 + i3) / 48000.0));
                     gb[2 * i3] = v; gb[2 * i3 + 1] = v;
                 }
-                mma_process(gb, 48000, 2, mono, 0.5f, 0.5f, 1.0f, &vp, vv, &ch);
+                mma_process(gb, 48000, 2, mono, 0.5f, 0.5f, 1.0f, &vp, vv, &ch, 0);
             }
             for (i3 = 0; i3 < 48000; i3++) { double v = fabs((double)gb[2 * i3]); if (v > pk[k3]) pk[k3] = v; }
         }
@@ -335,11 +335,11 @@ int main(void) {
             int mono = 1; MMVoiceParams p2; MMSettings s3;
             memset(&p2, 0, sizeof p2); p2.on = 1;
             memset(&s3, 0, sizeof s3); s3.eq.on = 1; s3.sib.on = 1; s3.dyn.comp_on = 1; s3.hum.on = 1;
-            mm_stages_apply(1 | 2, &mono, &p2, &s3);
+            mm_stages_apply(1 | 2, &mono, &p2, &s3, 0);
             check(mono == 1 && p2.on == 1 && s3.eq.on == 0 && s3.sib.on == 0 && s3.dyn.comp_on == 0 && s3.hum.on == 0,
                   "1.7.3.41: bit 4 clears the equalizer, the S-boost, the compressor and the hum canceler, and leaves bits 1 and 2 alone");
             mono = 1; p2.on = 1; s3.eq.on = 1;
-            mm_stages_apply(4, &mono, &p2, &s3);
+            mm_stages_apply(4, &mono, &p2, &s3, 0);
             check(mono == 0 && p2.on == 0 && s3.eq.on == 1, "1.7.3.41: bit 1 turns mono off and bit 2 turns the voice clean-up off");
         }
     }
@@ -366,7 +366,7 @@ int main(void) {
                     g_noise = g_noise * 1103515245u + 12345u;
                     hb[2 * i4] = v; hb[2 * i4 + 1] = v;
                 }
-                mma_process(hb, 48000, 2, 1, 0.5f, 0.5f, 4.0f, &off, vv, &ch);
+                mma_process(hb, 48000, 2, 1, 0.5f, 0.5f, 4.0f, &off, vv, &ch, 0);
             }
             got[variant] = ch.sib.last_db;
         }
@@ -386,7 +386,7 @@ int main(void) {
                     float v = (float)(0.1 * sin(2.0 * 3.14159265358979 * 6000.0 * (double)(b4 * 48000 + i4) / 48000.0));
                     hb[2 * i4] = v; hb[2 * i4 + 1] = v;
                 }
-                mma_process(hb, 48000, 2, 1, 0.5f, 0.5f, 1.0f, &off, vv, &ch);
+                mma_process(hb, 48000, 2, 1, 0.5f, 0.5f, 1.0f, &off, vv, &ch, 0);
             }
             printf("the same boost on a -20 dBFS 6 kHz tone at 100 percent: %+.2f dB\n", ch.sib.last_db);
             check(ch.sib.last_db > 6.0, "1.7.3.41: and the S-boost still works when the sound is really there");

@@ -345,11 +345,24 @@ public static class OwnApo
     /// With a microphone guid (1.5.8) they go to that microphone's profile AND to the global key (the global key is the fallback for a filter that cannot read its endpoint id).</summary>
     public static bool WriteEnhance(EnhanceParams e, string? profileGuid = null)
     {
-        bool ok = WriteToKey(ParamsPath, k => { foreach (var (name, value) in ApoSetup.EnhanceValues(e)) k.SetValue(name, value, RegistryValueKind.DWord); });
-        if (profileGuid != null)
-            ok &= WriteToKey(ProfilePath(profileGuid), k => { foreach (var (name, value) in ApoSetup.EnhanceValues(e)) k.SetValue(name, value, RegistryValueKind.DWord); });
+        void W(RegistryKey k)
+        {
+            foreach (var (name, value) in ApoSetup.EnhanceValues(e)) k.SetValue(name, value, RegistryValueKind.DWord);
+            /* 1.7.3.51: the preset names, for the same reason as the voice clean-up's (see WriteParams). */
+            k.SetValue("EqPreset", (int)e.Eq, RegistryValueKind.DWord);
+            k.SetValue("CompPreset", (int)e.Comp, RegistryValueKind.DWord);
+            k.SetValue("SBoostPreset", (int)e.SBoost, RegistryValueKind.DWord);
+            k.SetValue("SavedUnix", Stamp(), RegistryValueKind.DWord);
+        }
+        bool ok = WriteToKey(ParamsPath, W);
+        if (profileGuid != null) ok &= WriteToKey(ProfilePath(profileGuid), W);
         return ok;
     }
+
+    /// <summary>1.7.3.51: now, in Unix seconds, as a DWORD, written next to the values in a microphone's profile. Since
+    /// 1.7.3.53 it is information only: which profile to load is decided by which microphone the app's settings belong to
+    /// (ProfileMap.LoadProfile), because every save of the app's settings moves this stamp.</summary>
+    static int Stamp() => (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
     /// <summary>Mono mix-down inside the APO. Weights come from the mono mode (Best quality uses its weights, without its delay: a guess that is close, not identical).</summary>
     public static bool WriteMono(bool on, MonoMode mode, BestParams best, int gainPercent, string? profileGuid = null)
@@ -384,6 +397,23 @@ public static class OwnApo
         return ok;
     }
 
+    /// <summary>1.7.3.49: the neural noise suppressor, the voice clean-up's other noise mode. Same two keys as the other
+    /// parameters: the microphone's profile and the global key the filter falls back to. Off, the filter uses the
+    /// spectral reducer and sounds exactly as it did before this build.</summary>
+    public static bool WriteNeural(bool on, int mixPercent, string? profileGuid = null)
+    {
+        void W(RegistryKey k)
+        {
+            k.SetValue("NeuralNoise", on ? 1 : 0, RegistryValueKind.DWord);
+            /* 1.7.3.51: the wet/dry mix (percent of the original signal mixed back). 0 is the model alone. */
+            k.SetValue("NeuralMix", VoiceParams.NeuralMixClamped(mixPercent), RegistryValueKind.DWord);
+            k.SetValue("SavedUnix", Stamp(), RegistryValueKind.DWord);
+        }
+        bool ok = WriteToKey(ParamsPath, W);
+        if (profileGuid != null) ok &= WriteToKey(ProfilePath(profileGuid), W);
+        return ok;
+    }
+
     /// <summary>1.7.3.22: which build of MicTuneAPO.dll the audio service actually loaded, as it writes it at start.
     /// Empty when the filter has never run, which is also worth knowing.</summary>
     public static string LoadedFilterVersion()
@@ -402,6 +432,10 @@ public static class OwnApo
         void W(RegistryKey k)
         {
             k.SetValue("On", p.On ? 1 : 0, RegistryValueKind.DWord);
+            /* 1.7.3.51: which preset these values came from. Without it a microphone switch had to guess, and it always
+               guessed Custom, so every named preset came back as Custom. */
+            k.SetValue("Preset", (int)p.Preset, RegistryValueKind.DWord);
+            k.SetValue("SavedUnix", Stamp(), RegistryValueKind.DWord);
             k.SetValue("HighpassHz", p.HighPassHz, RegistryValueKind.DWord);
             k.SetValue("NoiseDbX10", (int)Math.Round(p.NoiseReductionDb * 10), RegistryValueKind.DWord);
             k.SetValue("GateOn", p.GateOn ? 1 : 0, RegistryValueKind.DWord);

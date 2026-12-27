@@ -212,6 +212,12 @@ public sealed class CableBridge : IDisposable
         capture.RecordingStopped += (s, e) => StoppedOn("recording", e.Exception);
         capture.DataAvailable += (s, e) =>
         {
+            /* 1.7.3.51: he hears the microphone cut in and out while another program is loading (Chrome), which is the
+               capture thread being starved, not the filter: the sound path here is managed code on this callback, so a
+               busy machine or a garbage collection can make it miss the 20 ms period. Two free measures: this thread
+               runs at the highest priority Windows gives a normal thread, and the garbage collector stays in the low
+               latency mode while the cable runs (see StartOnCore), so a collection does not stop the world under it. */
+            if (Thread.CurrentThread.Priority != ThreadPriority.Highest) Thread.CurrentThread.Priority = ThreadPriority.Highest;
             int ch = inFmt.Channels;
             int maxSamples = e.BytesRecorded / Math.Max(1, inFmt.BitsPerSample / 8);
             if (floats.Length < maxSamples) floats = new float[maxSamples];
@@ -256,6 +262,9 @@ public sealed class CableBridge : IDisposable
         output = new WasapiOut(cable, AudioClientShareMode.Shared, true, 30);
         output.PlaybackStopped += (s, e) => StoppedOn("playback", e.Exception);
         output.Init(new SampleToWaveProvider(src));
+        /* 1.7.3.51: no blocking gen2 collection while the cable runs. SustainedLowLatency still collects, but without
+           the stop-the-world pauses that can outlast a 20 ms capture period. */
+        try { System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency; } catch { }
         capture.StartRecording();
         output.Play();
     }
@@ -268,6 +277,7 @@ public sealed class CableBridge : IDisposable
         try { output?.Stop(); } catch { }
         capture?.Dispose(); capture = null;
         output?.Dispose(); output = null;
+        try { System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.Interactive; } catch { }
         buffer = null;
         micDevice?.Dispose(); micDevice = null;
         cableDevice?.Dispose(); cableDevice = null;
@@ -476,6 +486,11 @@ public static class Volume
     // 1.7.3.34: the package family name of a packaged (Store) app, which is how its audio session has to be matched.
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     static extern int GetPackageFamilyName(IntPtr hProcess, ref uint length, [Out] char[]? name);
+    // 1.7.3.57: looking a UWP host window through to the app inside it.
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr hWnd, EnumChildProc cb, IntPtr l);
+    delegate bool EnumChildProc(IntPtr hWnd, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder text, int max);
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr hWnd);
 
     /// <summary>
     /// The process of the window in front: its id, its image name as Windows reports it ("chrome"), and a short name for
@@ -489,8 +504,87 @@ public static class Volume
         GetWindowThreadProcessId(h, out pid);
         if (pid == 0) return null;
         var (image, package) = ProcInfo((int)pid);
-        return ((int)pid, image, VolumeKeys.Name(image), package);
+        /* 1.7.3.57: a packaged (UWP) app's window belongs to ApplicationFrameHost.exe, and the host carries no package,
+           so the package match never got a value and the keys said "ApplicationFrameHost is not playing any audio" for
+           Unigram. The app behind the host owns the content window inside it: look the host through, and take the app's
+           own image name and package family from there. Only for a known host, so an ordinary desktop app's own child
+           windows can never be mistaken for the app in front. */
+        LastHostNote = "";
+        bool host = package.Length == 0 && IsUwpHost(image);
+        int appPid = 0;
+        string behindImage = "", behindPackage = "", title = "";
+        if (host)
+        {
+            var (found, seen, kids) = HostedAppPid(h, (int)pid);
+            appPid = found;
+            if (appPid > 0) (behindImage, behindPackage) = ProcInfo(appPid);
+            /* 1.7.3.58: the note carries the window's own pid as well as the app's, how many direct child windows were
+               seen and their pids, so a wrong pick can be read from the log instead of guessed at. */
+            LastHostNote = $"window pid {pid} ('{image}') looked through: {seen} direct child window(s) [{kids}], " +
+                           $"picked pid {appPid} ('{behindImage}', package '{behindPackage}')";
+            /* the title is read ONLY here, for a host with nothing behind it: reading it for every window put the
+               contents of the screen into speech, which is the 1.7.3.57 fault */
+            if (appPid == 0) title = WindowTitle(h);
+        }
+        var app = VolumeKeys.Identify(image, package, behindImage, behindPackage, title, host);
+        int outPid = appPid > 0 ? appPid : (int)pid;
+        string outImage = appPid > 0 && behindImage.Length > 0 ? behindImage : image;
+        return (outPid, outImage, app.Name, app.Package);
     }
+
+    /// <summary>1.7.3.57: the processes that host another app's window. ApplicationFrameHost is the one a UWP app runs
+    /// in; WWAHost is the older packaged-web-app host. Only these are looked through, so no desktop app's child windows
+    /// are ever mistaken for the app in front.</summary>
+    static bool IsUwpHost(string image)
+    {
+        string n = (image ?? "").Trim().ToLowerInvariant();
+        return n == "applicationframehost" || n == "applicationframehost.exe" || n == "wwahost" || n == "wwahost.exe";
+    }
+
+    /// <summary>1.7.3.57: the process of the app whose content window sits inside a host window, or 0 when there is none.
+    /// A packaged app is preferred over any other child process, because that is the app the user sees.</summary>
+    static (int Pid, int Seen, string Kids) HostedAppPid(IntPtr host, int hostPid)
+    {
+        int first = 0, packaged = 0, seen = 0;
+        var kids = new System.Text.StringBuilder();
+        try
+        {
+            EnumChildWindows(host, (w, l) =>
+            {
+                /* 1.7.3.58: DIRECT children only. EnumChildWindows walks every descendant, so a packaged helper deeper in
+                   the tree could be picked over the app's own frame child. A direct child of the frame is the app. */
+                if (GetParent(w) != host) return true;
+                uint p;
+                GetWindowThreadProcessId(w, out p);
+                int id = (int)p;
+                if (id <= 0) return true;
+                seen++;
+                if (kids.Length < 200) { if (kids.Length > 0) kids.Append(','); kids.Append(id); }
+                if (id == hostPid) return true;
+                if (first == 0) first = id;
+                if (packaged == 0 && ProcInfo(id).Package.Length > 0) packaged = id;
+                return true;
+            }, IntPtr.Zero);
+        }
+        catch { }
+        return (packaged != 0 ? packaged : first, seen, kids.ToString());
+    }
+
+    /// <summary>1.7.3.57: the title of the window in front, used only as the name of last resort for an app whose
+    /// process and package are both unknown.</summary>
+    static string WindowTitle(IntPtr h)
+    {
+        try
+        {
+            var buf = new System.Text.StringBuilder(512);
+            int n = GetWindowText(h, buf, buf.Capacity);
+            return n > 0 ? buf.ToString(0, n) : "";
+        }
+        catch { return ""; }
+    }
+
+    /// <summary>1.7.3.57: what the last Foreground() found when it looked a UWP host through, for the health log.</summary>
+    public static string LastHostNote { get; private set; } = "";
 
     /// <summary>
     /// 1.7.3.34: the package family name of a process, or "" when it is an ordinary desktop program. A packaged app's
@@ -620,7 +714,10 @@ public static class Volume
         VolumeThread.EnsureOn();   // 1.7.3.40: its own thread, so a live recording cannot hold a key press up
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var dump = new System.Text.StringBuilder();
-        dump.Append($"volume key: window pid {processId}, image '{processImage}', package '{packageFamily}', step {delta:+#;-#;0}");
+        /* 1.7.3.58: this is the APP the keys settled on, which is the app's pid when a UWP host was looked through, so it
+           must not be called "window pid": the window's own pid and the look-through are in Volume.LastHostNote, which the
+           health line puts in front of this. */
+        dump.Append($"volume key: app pid {processId}, image '{processImage}', package '{packageFamily}', step {delta:+#;-#;0}");
         int walked = 0, seen = 0;
         try
         {

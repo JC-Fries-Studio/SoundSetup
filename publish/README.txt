@@ -1,4 +1,4 @@
-SoundSetup 1.7.3.48, by JC Fries Studio
+SoundSetup 1.7.3.58, by JC Fries Studio
 Read me first
 
 SoundSetup turns a stereo microphone, like a Realtek microphone, into one clear channel (mono), so other apps hear all of you. It has an equalizer and a compressor to make your voice sound better. SoundSetup was called MicTune before this version, and Mono Mic before 1.2.0. Version 1.2.0 brought automatic updates from GitHub; this version brings the SoundSetup name, and your settings come with it. Everything else works as in Mono Mic 1.1.1, with the same shortcuts.
@@ -6,7 +6,7 @@ SoundSetup turns a stereo microphone, like a Realtek microphone, into one clear 
 
 INSTALLING
 
-1. Run SoundSetup-1.7.3.48-Setup.exe.
+1. Run SoundSetup-1.7.3.58-Setup.exe.
 2. Windows SmartScreen may say "Windows protected your PC", because SoundSetup is not signed with a paid code-signing certificate. This is expected. Press Tab to "More info" and press Enter, then press Tab to "Run anyway" and press Enter. Then choose Yes when Windows asks for administrator permission.
 3. The Setup pages: Welcome, then the install folder (Program Files\SoundSetup is fine), then the parts to install:
    - SoundSetup (required).
@@ -54,6 +54,150 @@ SoundSetup checks for a newer version on its GitHub page, https://github.com/JC-
 - To stop automatic checks, uncheck "Check for updates automatically" (Alt+I). Check for updates (Alt+O) still works.
 - GitHub allows about 60 checks an hour from one internet connection. If that is used up, Check for updates says when to try again.
 
+
+WHAT IS NEW IN 1.7.3.56
+
+The numbers the filter reports are now the numbers for the stream you have open.
+
+- Before, some of them were only written when a stream ended, so a diagnose run taken while you were hearing the filter
+  described the stream before it. That is why a report could say the noise removal was off while you could hear it
+  working. Those numbers are now written every two seconds while the microphone is open.
+- Diagnose separates two things that used to be one: what the filter was told to do, and what it is doing right now. If
+  they disagree, the report now says so.
+- The block-time line separates the filter's own time from the time it waited on a VST plugin, so a dropout can be
+  blamed on the right one.
+- The loudness figure is the loudest moment of the whole stream, not the last block, so it no longer reads 0 because the
+  stream happened to end quietly.
+- Diagnose prints the per-microphone settings profile in full, and the mono line now says which channel your weights
+  actually copy.
+
+
+WHAT IS NEW IN 1.7.3.58
+
+The app volume keys work in packaged apps again, Unigram first among them, and nothing else about them changed.
+
+- Before, pressing Windows+F3 or Windows+F2 with Unigram in front said "ApplicationFrameHost is not playing any audio".
+  A packaged app's window belongs to a Windows host process, and the keys were reading the host's name and identity
+  instead of the app's.
+- Now the host is looked through to the app inside it, so the keys name the app (Unigram), find its sound, and turn it.
+- If the app is not playing anything at the moment you press, the line says so with the app's name, not the host's.
+- Every other app is announced exactly as before, by its program name, never by the title of its window.
+
+
+WHAT IS NEW IN 1.7.3.54
+
+Back to plain noise removal, plus the fixes from 1.7.3.52, and a set of numbers you can send me.
+
+- The block that was passed through in 1.7.3.53 is gone. It did not make the sound cheaper to process, and it could put a
+  small tick in it. Noise removal is exactly what it was in 1.7.3.52.
+- The number the Customize window speaks is now the number the filter is running. Before, after you changed the preset in
+  that window, it could say 0 dB while 6 dB was running, and snap the box back to 0 every time you touched it.
+- Your settings survive a microphone change, and the box can no longer be left on while the voice clean-up is on.
+- If the microphone still cuts in and out, diagnose now writes one line with the numbers that tell us why: the period the
+  audio engine gave, how many blocks were processed, the slowest one, and how many took more than half the period. Run
+  diagnose while it is happening and send that line; if the slowest block is far under the period, the filter was never
+  late and something else on the computer starved the sound.
+
+
+WHAT IS NEW IN 1.7.3.53
+
+One change: the microphone no longer cuts in and out while the machine is busy, when Neural noise removal is on.
+
+- The speech model costs a little of every 10 milliseconds of sound, and when another program is loading the computer can
+  be too busy to give it that little. Before, that made the microphone cut in and out until the program had finished.
+  Now the filter gives up the model on the one block that is already late and passes your own microphone through for it,
+  so the sound never stops. You lose a fraction of a second of noise removal instead of the whole microphone. Nothing to
+  restart: tick the box and it applies at once.
+- The filter will not let that give-up pile up: if the machine stays busy, it drops old sound rather than queueing it, so
+  the noise removal always works on what you are saying now and never falls behind.
+- diagnose now reports how many blocks were passed through and how many were dropped, so a real number can be sent if it
+  still happens.
+
+
+WHAT IS NEW IN 1.7.3.52
+
+Two fixes from a review of 1.7.3.51, both of them things you could have hit yourself.
+
+- Your settings survive a microphone change, properly this time. 1.7.3.51 tried to decide with a timestamp, and it could
+  never work, so switching microphone still lost your presets and could overwrite the other microphone's saved settings
+  with the current one's. The app now remembers which microphone its settings belong to: switch back to it and they are
+  kept, switch to another one and that microphone's own settings are loaded.
+- Neural noise removal can no longer be left on while the voice clean-up is on. The Customize window had its own copy of
+  the setting and could leave the two disagreeing: the box stayed ticked while the stage was refused, so noise removal
+  stopped and nothing said so. It now goes off, and you are told, whichever window you change it in.
+- The microphone's own settings keep the preset names, so a microphone that has them reads Voice or Light, not Custom.
+
+WHAT IS NEW IN 1.7.3.51
+
+Four fixes. The neural noise removal now works the way you asked for it, the s comes back, your settings survive a
+microphone change, and the microphone stops dropping out while another program loads.
+
+- Neural noise removal runs only while the voice clean-up is Off. While the clean-up is on, the box refuses to stay
+  ticked and says so in one sentence: the two remove noise in different ways, and running both at once is what made your
+  voice thin. It never changes your preset now, and it never touches the values you set.
+- The s comes back. The speech model was taking the sibilants with the noise: measured, 10 decibels off the s with a fan
+  in the room, and up to 35 with the stage on its own. The filter now lets the model keep everything below 4.5 kHz and
+  passes your own microphone through above it, lined up with the model's own delay, so the s and the top of your voice
+  come through untouched and the fan and the room noise still go. Measured, the split is flat to 0.00 dB from 100 Hz to
+  19 kHz, so it cannot colour the sound at the corner.
+- A new setting in Customize voice clean-up: Neural noise removal, your own voice back, percent. 0 is the speech model
+  alone, which is how it starts, so nothing changes until you move it. Higher mixes your own microphone back under the
+  model: the ends of words come back too, and more room noise with them. Try 20 or 30 if word endings still disappear.
+- Your settings now survive a microphone change. A microphone's own saved settings used to come back as Custom even when
+  the values were untouched, and an old one could put back numbers you had changed since. The preset names are saved with
+  the values now, and the newer of the two records wins.
+- The microphone no longer cuts in and out while another program, like Chrome, is loading. The thread that carries the
+  sound now runs at the highest priority Windows gives it, and the garbage collector stays out of its way while the
+  cable runs.
+
+
+WHAT IS NEW IN 1.7.3.50
+
+Three fixes to the neural noise removal, and the box itself has moved to the main window, beside the voice clean-up.
+
+- Neural noise removal and the dB noise reduction can no longer run together. Before, the filter ran the preset's own
+  dB reduction underneath the neural stage, so two noise removers worked on the same sound and the voice came out thin;
+  it only sounded like itself when the preset was Custom. The filter now forces the dB reduction to 0 whenever the
+  neural stage is on, whatever the preset, so there is no state in which both run. The neural stage and the spectral
+  reducer are mutually exclusive, and the filter is where that is enforced.
+- It never touches your preset values. Ticking the box does not change the preset, the high-pass, the dB, the gate or
+  the de-click. If the voice clean-up is Off, ticking it turns the clean-up on, with your values as they are, and says
+  so.
+- With the voice clean-up set to Off, ticking the box no longer leaves a neural stage running under a clean-up that is
+  off. Off means off, for the whole clean-up.
+- The box now lives in the main window, right below the Voice clean-up list, and it is the only copy: Customize voice
+  clean-up no longer has one, so the two cannot disagree. Tab reaches it just after the Voice clean-up list. Every Alt
+  key in the main window was already taken, so it has none of its own: Space ticks it, and it reads checked or not
+  checked like the other boxes.
+- In Customize voice clean-up, while the neural box is ticked, the Noise reduction box shows 0, which is what the filter
+  runs, and it says so when you reach it: not in use while neural noise removal is on. It stays where it is in the Tab
+  order. If you change it anyway, the number you type is saved as your own amount and you hear that it is saved but not
+  in use, so nothing happens silently, and it comes back when you untick the neural box.
+- diagnose now reports what the filter actually ran: the stage on or off, the dB it is really applying to the reducer,
+  and the delay in force. If the spectral reducer was left running under the neural stage it says MISMATCH and names the
+  1.7.3.49 fault.
+
+
+WHAT IS NEW IN 1.7.3.49
+
+Noise removal built into the filter itself: the kind you asked for, with no plugin in the way. Nothing changes unless
+you tick it.
+
+- Voice clean-up (Alt+Z) has a new box, Neural noise removal (RNNoise). Ticked, the own mic filter takes steady noise
+  out of the microphone, a fan, a hiss, a room, with a speech model instead of the dB noise reduction, and the dB box is
+  not used while it is ticked. Unticked, which is how it starts and how an update leaves it, the sound is exactly what
+  it was.
+- It is not a plugin. RNNoise's own code and its model are compiled into the own mic filter, so there is no second
+  program, no waiting for an answer, and no block that goes through unprocessed because a plugin was late.
+- It adds 10 milliseconds of delay, which is the model's own: at 48 kHz with 10 ms blocks it holds one frame of 480
+  samples. An RNNoise plugin has that same 10 ms plus the trip to its host, so this is slightly quicker, not slower.
+  The filter tells Windows its delay, so the microphone stays lined up with everything else.
+- It works in the own mic filter only. On the virtual cable the box does nothing, and the window says so.
+- The hum removal still runs in front of it, and it is still the thing for mains hum.
+- diagnose now says whether it is on, what delay it adds, and whether the filter that is running is new enough to have
+  it.
+- Its licence is BSD 3-Clause: its notice has to travel with the program, so the text and the Xiph.Org copyright line
+  are in LICENSES.txt, NOTICE.txt, the About window, and next to the vendored source.
 
 WHAT IS NEW IN 1.7.3.48
 

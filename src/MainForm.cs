@@ -31,6 +31,7 @@ public sealed class MainForm : Form
     readonly ComboBox cmbSBoost = new();
     readonly ComboBox cmbHum = new();
     readonly ComboBox cmbVoice = new();
+    readonly CheckBox chkNeural = new();
     readonly Button btnVoice = new();
     readonly Button btnEnhance = new();
     readonly Button btnVst = new();
@@ -215,8 +216,46 @@ public sealed class MainForm : Form
         {
             if (loading || cmbVoice.SelectedIndex < 0) return;
             var pr = (VoicePreset)cmbVoice.SelectedIndex;
-            ApplyVoice(settings.Voice.WithPreset(pr), "Voice clean-up: " + VoiceParams.Name(pr) + ".");
+            var v = settings.Voice.WithPreset(pr);
+            bool neural = settings.VoiceNeural;
+            string m = "Voice clean-up: " + VoiceParams.Name(pr) + ".";
+            if (neural && !VoiceParams.NeuralAllowed(v))
+            {
+                /* 1.7.3.51: the two cannot run together, so the clean-up wins and the box goes off. He hears why. */
+                neural = false;
+                m += " Neural noise removal is off now: it runs only while the voice clean-up is Off.";
+            }
+            ApplyVoice(v, neural, m);
         };
+
+        /* 1.7.3.50: the neural stage's one and only control, beside the voice clean-up it belongs to (Telegram 203929438:
+           put it in the main window). It is not a preset and it never rewrites his preset values: ticking it only turns
+           the clean-up on when that is Off, and the filter forces the noise reduction amount to 0 while it is on, which
+           is the one thing it overrides. */
+        chkNeural.Text = "Neural noise removal (RNNoise)";
+        chkNeural.AutoSize = true;
+        chkNeural.AccessibleName = "Neural noise removal";
+        chkNeural.AccessibleDescription = "Removes steady noise like a fan, a hiss or a room with a speech model built into the own mic filter, instead of the dB noise reduction. While it is ticked the noise reduction amount is 0 in the filter and in the Customize window, so two noise removers never run on one sound; the amount you set is kept and comes back when you untick this box. It overrides that one setting and nothing else: your high-pass, gate and de-click values are left as they are. It runs only while the voice clean-up is Off: with any clean-up that is on, the box refuses to stay ticked and tells you to set the voice clean-up to Off first. It never changes your preset or your values. It works only in the own mic filter, not on the virtual cable, and it adds 10 milliseconds of delay.";
+        chkNeural.CheckedChanged += (s, e) =>
+        {
+            if (loading) return;
+            bool on = chkNeural.Checked;
+            /* 1.7.3.51, his rule: the neural stage runs only while the voice clean-up is Off, because any clean-up that
+               is on would be a second suppressor on the same sound. So the box refuses while the clean-up is on, says
+               why in one sentence that names the clean-up, and puts itself back: it never touches the preset, which is
+               what 1.7.3.50 got wrong. */
+            if (on && !VoiceParams.NeuralFor(settings.Voice, on))
+            {
+                loading = true; chkNeural.Checked = false; loading = false;
+                Status("Neural noise removal stays off while the voice clean-up is on. Set Voice clean-up to Off first: the two remove noise in different ways and running both at once is what made your voice thin. Your preset and your values are unchanged.");
+                Tones.Beep(false);
+                return;
+            }
+            ApplyVoice(settings.Voice, on, on
+                ? "Neural noise removal on. The voice clean-up is Off, so the neural stage is the only noise removal running, and your preset is unchanged."
+                : "Neural noise removal off.");
+        };
+        AddFull(table, chkNeural, ref tab);
 
         btnVoice.Text = "Customi&ze voice clean-up...";
         btnVoice.AutoSize = true;
@@ -503,6 +542,7 @@ public sealed class MainForm : Form
         cmbSBoost.SelectedIndex = (int)settings.SBoostPreset;
         cmbHum.SelectedIndex = settings.HumOn ? (settings.HumBaseHz == 50 ? 2 : 1) : 0;
         cmbVoice.SelectedIndex = (int)settings.VoicePreset;
+        chkNeural.Checked = settings.VoiceNeural;
         cmbMethod.SelectedIndex = (int)settings.Method;
         chkAutoUpdate.Checked = settings.AutoCheckUpdates;
         if (!Hotkeys.IsValid(settings.MuteHotkeyMods, settings.MuteHotkeyKey)) { settings.MuteHotkeyMods = Hotkeys.DefaultMods; settings.MuteHotkeyKey = Hotkeys.DefaultKey; }
@@ -565,7 +605,7 @@ public sealed class MainForm : Form
             }
             string? pg = ActiveProfileGuid();
             if (pg != null) OwnApo.SetActiveEndpoint(pg);
-            bool ok = OwnApo.WriteMono(settings.Enabled, settings.Mode, settings.Best, settings.GainPercent, pg) && OwnApo.WriteEnhance(settings.Enhance, pg) && OwnApo.WriteParams(settings.Voice, pg);
+            bool ok = OwnApo.WriteMono(settings.Enabled, settings.Mode, settings.Best, settings.GainPercent, pg) && OwnApo.WriteEnhance(settings.Enhance, pg) && OwnApo.WriteParams(settings.Voice, pg) && OwnApo.WriteNeural(settings.VoiceNeural, settings.VoiceNeuralMix, pg);
             if (!ok) { Status((message ?? "") + " Could not save the change for the own mic filter."); return; }
             if (message != null) Status(message + " The filter picks this up within a second, no restart needed." + ModeHint());
         }
@@ -621,18 +661,30 @@ public sealed class MainForm : Form
     }
 
     /// <summary>New voice clean-up values: save them and send them to the filter (MicTuneAPO runs plugin/mm_voice.h too) or to the cable.</summary>
-    void ApplyVoice(VoiceParams v, string? message)
+    void ApplyVoice(VoiceParams v, bool neural, string? message)
     {
+        /* 1.7.3.52: the one place both windows pass through. The Customize window's own flag was still true when he
+           changed the preset there, so the app held clean-up on plus box ticked while the filter refused the stage: the
+           box stayed ticked and noise removal stopped silently. Now the rule is applied here, so no caller can leave the
+           two disagreeing, and he is told. */
+        if (neural && !VoiceParams.NeuralFor(v, neural))
+        {
+            neural = false;
+            message = (message == null ? "" : message + " ") +
+                "Neural noise removal is off now: it runs only while the voice clean-up is Off.";
+        }
         settings.Voice = v;
+        settings.VoiceNeural = neural;
         settings.Save();
         bool was = loading; loading = true;
         cmbVoice.SelectedIndex = (int)settings.VoicePreset;
+        chkNeural.Checked = settings.VoiceNeural;
         loading = was;
         string extra = "";
         if (settings.Method == Method.OwnFilter)
         {
             if (OwnApo.InstalledEndpoint() == null) extra = " The own mic filter is not installed yet. Press Install own mic filter (Alt+J).";
-            else if (!OwnApo.WriteParams(settings.Voice, ActiveProfileGuid())) extra = " Could not save the change for the own mic filter.";
+            else if (!(OwnApo.WriteParams(settings.Voice, ActiveProfileGuid()) && OwnApo.WriteNeural(settings.VoiceNeural, settings.VoiceNeuralMix, ActiveProfileGuid()))) extra = " Could not save the change for the own mic filter.";
             else extra = " Heard within a second, while the microphone stays open.";
         }
         else
@@ -653,7 +705,15 @@ public sealed class MainForm : Form
         string note = settings.Method == Method.VirtualCable
             ? "Changes are heard right away in CABLE Output. They work while mono is on."
             : "Heard in the own mic filter within a second, while the microphone stays open.";
-        using var f = new VoiceForm(settings.Voice, ApplyVoice, note);
+        using var f = new VoiceForm(settings.Voice, settings.VoiceNeural, ApplyVoice, note, settings.VoiceNeuralMix, mix =>
+        {
+            settings.VoiceNeuralMix = VoiceParams.NeuralMixClamped(mix);
+            settings.Save();
+            string? pg = ActiveProfileGuid();
+            if (pg != null) OwnApo.WriteNeural(settings.VoiceNeural, settings.VoiceNeuralMix, pg);
+            Status("Neural noise removal: " + settings.VoiceNeuralMix + " percent of your own voice mixed back under the model" +
+                (settings.VoiceNeuralMix == 0 ? ", which is the model alone." : ". More of your own voice keeps the s and the ends of words, and lets more room noise through."));
+        });
         voiceWindow = f;
         try { f.ShowDialog(this); }
         finally { voiceWindow = null; }
@@ -710,6 +770,11 @@ public sealed class MainForm : Form
 
     void MicChanged()
     {
+        /* 1.7.3.52: which microphone the app's own settings belong to is the discriminator, not a timestamp. Save()
+           stamps the settings file on every save (including the one three lines down), so a "newer record wins" test
+           could never be true and every switch took the wrong branch: it wrote the current microphone's values into the
+           new one's profile and never loaded. */
+        string? belongedTo = settings.DeviceId;
         SaveFromControls();
         if (settings.Method == Method.OwnFilter)
         {
@@ -722,7 +787,7 @@ public sealed class MainForm : Form
                 return;
             }
             OwnApo.SetActiveEndpoint(guid);
-            bool hadProfile = LoadProfile(guid);
+            bool hadProfile = LoadProfile(guid, string.Equals(belongedTo, mic.Id, StringComparison.OrdinalIgnoreCase));
             Status("Microphone: " + mic.Name + ". It is the active one now, no restart needed." +
                 (hadProfile ? " Its own saved settings are back." : " It keeps the current settings until you change them."));
         }
@@ -739,8 +804,26 @@ public sealed class MainForm : Form
     }
 
     /// <summary>1.5.8: a microphone's own settings, saved in its profile key. Returns false when it has none yet.</summary>
-    bool LoadProfile(string guid)
+    bool LoadProfile(string guid, bool settingsBelongToThisMic)
     {
+        /* 1.7.3.53: this is the rule ProfileMap.LoadProfile states in one line, and it is written out here because it
+           also writes the other microphone's values through OwnApo. If you change one, change both: the C# suite drives
+           the pure function, so a drift between them shows up there first. */
+        /* 1.7.3.52: the app's settings belong to one microphone (settings.DeviceId). Switching back to that one keeps
+           them and writes them into its profile; switching to another one loads that microphone's own profile when it
+           has one. Nothing is compared against a timestamp, so no save can make the load path unreachable. */
+        if (settingsBelongToThisMic)
+        {
+            string? pg = ActiveProfileGuid();
+            if (pg != null)
+            {
+                OwnApo.WriteMono(settings.Enabled, settings.Mode, settings.Best, settings.GainPercent, pg);
+                OwnApo.WriteEnhance(settings.Enhance, pg);
+                OwnApo.WriteParams(settings.Voice, pg);
+                OwnApo.WriteNeural(settings.VoiceNeural, settings.VoiceNeuralMix, pg);
+            }
+            return false;
+        }
         var vals = OwnApo.ReadProfile(guid);
         if (vals == null) return false;
         double T(string n, double fb) => vals.TryGetValue(n, out int x) ? ApoSetup.DecodeTenths(x) : fb;
@@ -766,22 +849,27 @@ public sealed class MainForm : Form
             settings.GainPercent = Math.Clamp(vals.GetValueOrDefault("GainPercent", settings.GainPercent), 25, 400);
             var e = settings.Enhance;
             settings.Enhance = new EnhanceParams(
-                vals.GetValueOrDefault("EqOn", 0) == 1 ? EqPreset.Custom : EqPreset.Natural,
+                ProfileMap.Eq(vals.TryGetValue("EqPreset", out int eqp) ? eqp : null, vals.GetValueOrDefault("EqOn", 0)),
                 vals.GetValueOrDefault("EqLowCut", e.LowCutHz),
                 T("EqBass", e.BassDb), T("EqLowMid", e.LowMidDb), T("EqPresence", e.PresenceDb), T("EqTreble", e.TrebleDb), T("EqPreamp", e.PreampDb),
-                vals.GetValueOrDefault("CompOn", 0) == 1 ? CompPreset.Custom : CompPreset.Off,
+                ProfileMap.Comp(vals.TryGetValue("CompPreset", out int cmp) ? cmp : null, vals.GetValueOrDefault("CompOn", 0)),
                 T("CompThreshold", e.ThresholdDb), T("CompRatio", e.Ratio), T("CompAttack", e.AttackMs), T("CompRelease", e.ReleaseMs), T("CompMakeup", e.MakeupDb),
-                vals.GetValueOrDefault("SBoostOn", 0) == 1 ? SBoostPreset.Custom : SBoostPreset.Off,
+                ProfileMap.SBoost(vals.TryGetValue("SBoostPreset", out int sbp) ? sbp : null, vals.GetValueOrDefault("SBoostOn", 0)),
                 T("SBoost", e.SBoostDb), vals.GetValueOrDefault("SBoostFreq", e.SBoostFreqHz), T("SBoostSens", e.SBoostSensDb), vals.GetValueOrDefault("SBoostRelease", (int)e.SBoostReleaseMs));
             var v = settings.Voice;
             settings.Voice = new VoiceParams(
-                vals.GetValueOrDefault("On", 0) == 1 ? VoicePreset.Custom : VoicePreset.Off,
+                ProfileMap.Voice(vals.TryGetValue("Preset", out int vp2) ? vp2 : null, vals.GetValueOrDefault("On", 0)),
                 vals.GetValueOrDefault("HighpassHz", v.HighPassHz),
                 vals.GetValueOrDefault("NoiseDbX10", (int)Math.Round(v.NoiseReductionDb * 10)) / 10.0,
                 vals.GetValueOrDefault("GateOn", 0) == 1,
                 vals.GetValueOrDefault("GateDbX10", (int)Math.Round(v.GateDb * 10)) / 10.0,
                 vals.GetValueOrDefault("GateRangeDbX10", (int)Math.Round(v.GateRangeDb * 10)) / 10.0,
                 vals.GetValueOrDefault("Declick", 0) == 1, vals.GetValueOrDefault("LimitOn", v.Limiter ? 1 : 0) == 1);
+            settings.VoiceNeural = vals.GetValueOrDefault("NeuralNoise", settings.VoiceNeural ? 1 : 0) == 1;
+            settings.VoiceNeuralMix = VoiceParams.NeuralMixClamped(vals.GetValueOrDefault("NeuralMix", settings.VoiceNeuralMix));
+            /* 1.7.3.51: the same rule the filter applies, in the app: the neural stage only runs while the clean-up is
+               off, so a profile cannot leave the window showing a combination the filter would refuse. */
+            if (!VoiceParams.NeuralAllowed(settings.Voice)) settings.VoiceNeural = false;
             ApplySettingsToControls();
             settings.Save();
         }
@@ -925,7 +1013,7 @@ public sealed class MainForm : Form
     void DoSafeMode()
     {
         if (OwnApo.InstalledEndpoint() == null) { Status("The own mic filter is not installed."); return; }
-        if (!chkSafe.Checked) { string? pg = ActiveProfileGuid(); OwnApo.WriteParams(settings.Voice, pg); OwnApo.WriteMono(settings.Enabled, settings.Mode, settings.Best, settings.GainPercent, pg); OwnApo.WriteEnhance(settings.Enhance, pg); }
+        if (!chkSafe.Checked) { string? pg = ActiveProfileGuid(); OwnApo.WriteParams(settings.Voice, pg); OwnApo.WriteNeural(settings.VoiceNeural, settings.VoiceNeuralMix, pg); OwnApo.WriteMono(settings.Enabled, settings.Mode, settings.Best, settings.GainPercent, pg); OwnApo.WriteEnhance(settings.Enhance, pg); }
         bool ok = OwnApo.SetSafeMode(chkSafe.Checked);
         Status(ok ? (chkSafe.Checked ? "Safe mode on. Heard within a second, while the microphone stays open." : "Safe mode off. The clean-up is back within a second, while the microphone stays open.") : "Could not change safe mode. Run recovery\\recovery.bat or press Remove.");
     }
@@ -1181,7 +1269,9 @@ public sealed class MainForm : Form
                 if (VolumeKeys.ShouldNoteVolume(Environment.TickCount64, lastVolumeNoteMs, p != null, Volume.LastSessionTookMs, 30000))
                 {
                     lastVolumeNoteMs = Environment.TickCount64;
-                    HealthNote("app volume: " + Volume.LastSessionDump);
+                    /* 1.7.3.57: when a UWP host was looked through, the note says what it found, so a machine that still
+                       does not respond can be read from its own log instead of guessed at. */
+                    HealthNote("app volume: " + (Volume.LastHostNote.Length > 0 ? Volume.LastHostNote + " | " : "") + Volume.LastSessionDump);
                 }
                 return p == null ? (VolumeKeys.SayNoAudio(front.Value.Name), null, front.Value.Name)
                                  : (VolumeKeys.Say(front.Value.Name, p.Value), p, front.Value.Name);
@@ -1549,6 +1639,7 @@ public sealed class MainForm : Form
         OwnApo.WriteHum(settings.HumOn, settings.HumBaseHz, pg);
         OwnApo.WriteEnhance(settings.Enhance, pg);
         OwnApo.WriteParams(settings.Voice, pg);
+        OwnApo.WriteNeural(settings.VoiceNeural, settings.VoiceNeuralMix, pg);
         if (pg != null) OwnApo.SetActiveEndpoint(pg);
     }
 

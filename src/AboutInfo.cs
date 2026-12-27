@@ -18,7 +18,7 @@ static class AboutInfo
         "Free to download and use. Not for sale, and not to be shared, changed or redistributed. The SoundSetup License has the details.";
 
     public const string Credits =
-        "NAudio 2.2.1 by Mark Heath, MIT licence. NVDA controller client, LGPL 2.1. .NET, MIT licence. The mic filter MicTuneAPO.dll is SoundSetup's own code.";
+        "NAudio 2.2.1 by Mark Heath, MIT licence. NVDA controller client, LGPL 2.1. .NET, MIT licence. RNNoise 0.1.1 by Jean-Marc Valin and the Xiph.Org Foundation, BSD 3-Clause licence, the speech model behind Neural noise removal. The mic filter MicTuneAPO.dll is SoundSetup's own code apart from RNNoise. The full licence texts are in LICENSES.txt, next to SoundSetup.exe.";
 
     public static string Text(string version)
     {

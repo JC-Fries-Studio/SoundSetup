@@ -44,9 +44,10 @@ public static class VolumeKeys
     {
         if (string.IsNullOrWhiteSpace(processName)) return "The app";
         string n = processName.Trim();
-        // Windows reports some shells and hosts with a suffix; keep the part before it.
-        int dot = n.IndexOf('.');
-        if (dot > 0) n = n[..dot];
+        // 1.7.3.58: drop a trailing ".exe" only. 1.7.3.6 cut at the FIRST dot, so a packaged app whose image is dotted
+        // ("Telegram.Desktop") was announced as "Telegram", which names the wrong app. A dotted name is now spoken whole.
+        if (n.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) n = n[..^4];
+        if (n.Length == 0) return "The app";
         return char.ToUpperInvariant(n[0]) + n[1..];
     }
 
@@ -138,6 +139,37 @@ public static class VolumeKeys
         int pick = byPidSilent >= 0 ? byPidSilent : byNameSilent >= 0 ? byNameSilent : byPkgSilent;
         if (pick >= 0) silent.Add(pick);
         return silent;
+    }
+
+    /// <summary>1.7.3.57: the app a window in front really belongs to.
+    ///
+    /// A packaged (UWP) app's window belongs to ApplicationFrameHost.exe, and that host's process carries no package:
+    /// its pid, its image name and its package family name all describe the host, not the app. That is what made the
+    /// volume keys say "ApplicationFrameHost is not playing any audio" for Unigram. The app behind the host owns the
+    /// content window inside it, so the caller looks that up and passes it in here as behindImage/behindPackage.
+    ///
+    /// Rules, in order: a packaged process behind the host is the app; else a packaged window process is the app; else
+    /// the app behind the host is named by its own image name or the window title; else it is what the window process
+    /// said, which is the desktop behaviour and is unchanged.
+    /// </summary>
+    /// 1.7.3.58: hostWindow is the gate. The look-through and the window title are used ONLY when the window in front
+    /// belongs to a UWP host; for every other window the answer is the process's own name, exactly as before. Without
+    /// that gate a desktop app was announced by its window title ("Gmail - Inbox (3) - Google Chrome"), which is both a
+    /// regression and a privacy fault: it reads whatever is on his screen out loud.
+    public static (string Name, string Package) Identify(string? image, string? package, string? behindImage = null,
+                                                         string? behindPackage = null, string? windowTitle = null,
+                                                         bool hostWindow = false)
+    {
+        string host = package?.Trim() ?? "";
+        string behind = behindPackage?.Trim() ?? "";
+        if (host.Length > 0) return (Name(image ?? ""), host);
+        if (hostWindow)
+        {
+            if (behind.Length > 0) return (Name(behindImage ?? ""), behind);
+            if (!string.IsNullOrWhiteSpace(behindImage)) return (Name(behindImage), "");
+            if (!string.IsNullOrWhiteSpace(windowTitle)) return (windowTitle!.Trim(), "");
+        }
+        return (Name(image ?? ""), "");
     }
 
     /// <summary>The package family name inside a session instance identifier ("Name_publisher!App/..." gives

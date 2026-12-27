@@ -20,6 +20,10 @@ SoundSetup 1.6.0 and later include their own .NET runtime (no separate install).
 - Mono from a stereo microphone: mix both, left only, right only, fix cancelling channels, or Best quality, which measures and aligns the two channels.
 - Equalizer and compressor in SoundSetup's own Equalizer APO plugin, with presets and a settings window.
 - S-boost (1.2.3 adds the screen and presets; Virtual cable and Test mirror it): the plugin lifts the "s" band only while an "s" is heard, for a weak or muffled "s".
+- Neural noise removal (1.7.3.49): RNNoise, the speech-model noise suppressor, compiled into the own mic filter
+  (`plugin/rnnoise`, `plugin/mm_neural.h`) instead of run as a VST plugin. Ticked in the voice clean-up window (Alt+Z),
+  it takes steady noise out of the microphone with no second program and no wait for a plugin. Off by default. It adds
+  one model frame of delay (10 ms at 48 kHz with 10 ms blocks). BSD 3-Clause, see Credits.
 - Voice clean-up, also in C for the future Windows audio plugin (`plugin/mm_voice.h`, checked against the C# code by `tests-linux/voice_test.c`) (1.3.0, Virtual cable method): high-pass, de-click, noise reduction, noise gate and a final limiter, with presets Off, Light, Voice, Strong noise and Custom (Alt+L, and Alt+Z for every value). The code is `src/VoiceClean.cs`.
 - Turn mono on and off with Ctrl+Alt+M while the SoundSetup window is focused (not system-wide since 1.6.1), with a beep.
 - Does not start with Windows (start it yourself when you want it).
@@ -72,6 +76,8 @@ See [docs/RELEASING.md](docs/RELEASING.md) for how to publish a release so that 
 Copyright (c) 2026 JC Fries Studio. All rights reserved. See [LICENSE](LICENSE). Third-party notices: `publish/LICENSES.txt`.
 
 Credits to JC Fries Studio.
+
+SoundSetup contains RNNoise 0.1.1 by Jean-Marc Valin and contributors, Copyright (c) 2017 Mozilla, Copyright (c) 2007-2017 Jean-Marc Valin, Copyright (c) 2005-2017 Xiph.Org Foundation, Copyright (c) 2003-2004 Mark Borgerding, under the BSD 3-Clause License (https://github.com/xiph/rnnoise, tag v0.1.1). It is vendored unmodified in `plugin/rnnoise`, with its licence in `plugin/rnnoise/COPYING`, and it is the speech model behind Neural noise removal. The full text is in `publish/LICENSES.txt` and `NOTICE.txt`, and in the About window.
 
 ## 1.4.0: own mic filter (experimental) and license
 

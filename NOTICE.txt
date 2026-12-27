@@ -1,4 +1,4 @@
-SoundSetup 1.7.3.48 - NOTICE
+SoundSetup 1.7.3.58 - NOTICE
 
 1. SoundSetup microphone filter (MicTuneAPO.dll)
 MicTuneAPO.dll is SoundSetup's own audio processing object for the Windows audio engine, written for SoundSetup by JC Fries Studio, 2026. It is written against Microsoft's audio processing object documentation and samples: the IAudioProcessingObject, IAudioProcessingObjectRT, IAudioProcessingObjectConfiguration and IAudioSystemEffects2 interfaces, and the COM aggregation rules an audio processing object is created under. It contains no code from another audio processing object project.
@@ -22,5 +22,9 @@ From 1.6.0 SoundSetup.exe is a self-contained build: it contains the Microsoft .
 From 1.7.1.0, nvdaControllerClient.dll (64-bit, version 2026.3.2 from https://download.nvaccess.org/releases/2026.3.2/nvda_2026.3.2_controllerClient.zip) is shipped next to SoundSetup.exe. It is copyright NV Access Limited and contributors and is licensed under the GNU Lesser General Public License 2.1 (NVDA-CONTROLLER-CLIENT-LICENSE.txt). SoundSetup loads it at run time only to say "Mic muted" or "Mic on" through NVDA. It is not modified, not linked into SoundSetup.exe, and can be replaced by any other build of the same DLL.
 Where the source of that DLL is: the NVDA source at tag release-2026.3.2, https://github.com/nvaccess/nvda/tree/release-2026.3.2 , which builds the DLL from its nvdaHelper/client folder. A copy of that source is attached to the release as nvda-release-2026.3.2-source.tar.gz.
 
-7. SoundSetup as a whole
+7. RNNoise (BSD 3-Clause)
+From 1.7.3.49, MicTuneAPO.dll contains RNNoise 0.1.1, the noise suppression library by Jean-Marc Valin and contributors, Copyright (c) 2017 Mozilla, Copyright (c) 2007-2017 Jean-Marc Valin, Copyright (c) 2005-2017 Xiph.Org Foundation, Copyright (c) 2003-2004 Mark Borgerding, under the BSD 3-Clause License (https://github.com/xiph/rnnoise, tag v0.1.1). The sources are vendored, unmodified, in plugin/rnnoise, with the licence in plugin/rnnoise/COPYING; the same notice and the full text are in LICENSES.txt. SoundSetup uses it for the optional Neural noise removal setting of the voice clean-up, and for nothing else. It is compiled into the filter, not shipped as a separate file, so its notice travels with the installer and with the portable build.
+The vendored copy is compiled from rnnoise_all.c, which MicTune adds: it includes the upstream .c files as one translation unit and adds one function, mm_rnnoise_reset(), which puts a model state back to its just-created condition without allocating. The upstream sources themselves are unchanged.
+
+8. SoundSetup as a whole
 SoundSetup is free to download and use, but it is not open source. It is licensed under the SoundSetup License in LICENSE and COPYING.txt. The parts listed above keep their own licences and notices, and those notices stay with SoundSetup.

@@ -1,20 +1,26 @@
-SoundSetup 1.7.3.23
+SoundSetup 1.7.3.55
 Copyright (c) 2026 JC Fries Studio. All rights reserved. SoundSetup is free to download and use, but it is not open source: it is licensed under the SoundSetup License (see LICENSE and COPYING.txt). The third-party components below keep their own licences, and their notices must stay with SoundSetup.
 
 SoundSetup's own microphone filter (MicTuneAPO.dll) and all of SoundSetup's sound processing are SoundSetup's own code, written for SoundSetup by JC Fries Studio, 2026. See NOTICE.txt.
 
-SoundSetup uses these open-source libraries:
+SoundSetup uses these open-source libraries. Each one keeps its own licence, and its notice stays with SoundSetup:
 
-NAudio 2.2.1 (NAudio.Wasapi and NAudio.Core), Copyright 2020 Mark Heath. MIT License.
+1. NAudio 2.2.1 (NAudio.Wasapi and NAudio.Core), Copyright 2020 Mark Heath. MIT License.
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-Microsoft .NET 10 runtime and Windows Forms libraries, Copyright (c) .NET Foundation and Contributors / Microsoft. MIT License, the same text as above with their copyright line. https://github.com/dotnet/runtime/blob/main/LICENSE.TXT and https://github.com/dotnet/winforms/blob/main/LICENSE.TXT
+2. Microsoft .NET 10 runtime and Windows Forms libraries, Copyright (c) .NET Foundation and Contributors / Microsoft. MIT License, the same text as above with their copyright line. https://github.com/dotnet/runtime/blob/main/LICENSE.TXT and https://github.com/dotnet/winforms/blob/main/LICENSE.TXT
 
-SoundSetup ships this library as a separate file:
+3. RNNoise 0.1.1. Copyright (c) 2017 Mozilla, Copyright (c) 2007-2017 Jean-Marc Valin, Copyright (c) 2005-2017 Xiph.Org Foundation, Copyright (c) 2003-2004 Mark Borgerding. BSD 3-Clause License. https://github.com/xiph/rnnoise , tag v0.1.1.
+SoundSetup compiles RNNoise's own C sources and its v0.1.1 model into MicTuneAPO.dll, and uses it for one thing: the optional Neural noise removal setting in the voice clean-up, which takes steady noise (a fan, a hiss, a room) out of the microphone with a speech model instead of the dB noise reduction. The sources are vendored, unmodified, in plugin/rnnoise, and this notice is also in plugin/rnnoise/COPYING, which sits next to them. It is not a separate program and it is not modified: it is part of the filter, which is why this notice travels with the installer and with the portable build.
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+- Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+- Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+- Neither the name of the Xiph.Org Foundation nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-nvdaControllerClient.dll, 64-bit, version 2026.3.2 (https://download.nvaccess.org/releases/2026.3.2/nvda_2026.3.2_controllerClient.zip), Copyright NV Access Limited and contributors. GNU Lesser General Public License version 2.1. SoundSetup loads it at run time only to say "Mic muted" or "Mic on" through NVDA. It is not modified, not linked into SoundSetup.exe, and can be replaced by any other build of the same DLL. The full licence text follows, and the same text is in NVDA-CONTROLLER-CLIENT-LICENSE.txt.
+4. nvdaControllerClient.dll, 64-bit, version 2026.3.2 (https://download.nvaccess.org/releases/2026.3.2/nvda_2026.3.2_controllerClient.zip), Copyright NV Access Limited and contributors. GNU Lesser General Public License version 2.1. SoundSetup loads it at run time only to say "Mic muted" or "Mic on" through NVDA. It is not modified, not linked into SoundSetup.exe, and can be replaced by any other build of the same DLL. The full licence text follows, and the same text is in NVDA-CONTROLLER-CLIENT-LICENSE.txt.
 
 Where the source of that DLL is: the NVDA source at tag release-2026.3.2, https://github.com/nvaccess/nvda/tree/release-2026.3.2 , which builds the DLL from its nvdaHelper/client folder. A copy of that source is attached to the release as nvda-release-2026.3.2-source.tar.gz.
 

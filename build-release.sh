@@ -3,7 +3,7 @@
 # Needs: .NET 10 SDK, Zig with the Windows SDK headers (apo/build-apo.sh), gcc, nsis (makensis), zip.
 set -e
 cd "$(dirname "$0")"
-V=1.7.3.48
+V=1.7.3.58
 export PATH="$HOME/.dotnet:$PATH"
 OUT="$(pwd)/out"
 rm -rf "$OUT" dist && mkdir -p "$OUT" dist/SoundSetup
@@ -76,13 +76,17 @@ tail -2 "$OUT/vst-slot-test.txt"
 # 1.7.3.43: the real filter has to compile on the host too, through tests-linux/apo_shell/inc. That is what lets the
 # tests below drive apo/MicTuneAPO.cpp itself rather than a model of it, and it is a compile check of the Windows-only
 # code on every build.
+# 1.7.3.49: the vendored RNNoise is compiled as C once and linked into every build of the filter below (it has to be C:
+# rnnoise_init assigns void* to float*, which g++ rejects).
+if ! gcc -O2 -Wall -I plugin/rnnoise -c -o "$OUT/rnnoise_all.o" plugin/rnnoise/rnnoise_all.c; then echo "THE VENDORED RNNOISE DOES NOT COMPILE"; exit 1; fi
+echo "rnnoise: the vendored library compiles as C ($(stat -c %s "$OUT/rnnoise_all.o") bytes of object)"
 if ! g++ -O2 -std=c++17 -fpermissive -w -I tests-linux/apo_shell/inc -c -o "$OUT/apo_shell_check.o" apo/MicTuneAPO.cpp; then echo "THE FILTER DOES NOT COMPILE ON THE HOST (apo_shell)"; exit 1; fi
 echo "apo_shell: apo/MicTuneAPO.cpp compiles on the host"
 # 1.7.3.43: compiling is not enough. The IID declarations this harness needs were removed from inc/audioenginebaseapo.h once
 # and the shell test stopped linking, so the build now builds and runs it too. run.sh is the same test as a null test against
 # a reference tree: set MM_APO_REF=/path/to/a/source/tree to run it. Its audio-buffer line is the invariant that must hold
 # (every scenario byte-identical); the report and log lines may differ where this version changes behaviour on purpose.
-if ! g++ -O2 -std=c++17 -I tests-linux/apo_shell/inc -o "$OUT/apo_shell_test" apo/MicTuneAPO.cpp tests-linux/apo_shell/apo_shell_test.cpp -lm -lpthread; then echo "THE SHELL TEST DOES NOT BUILD"; exit 1; fi
+if ! g++ -O2 -std=c++17 -I tests-linux/apo_shell/inc -o "$OUT/apo_shell_test" apo/MicTuneAPO.cpp tests-linux/apo_shell/apo_shell_test.cpp "$OUT/rnnoise_all.o" -lm -lpthread; then echo "THE SHELL TEST DOES NOT BUILD"; exit 1; fi
 if ! "$OUT/apo_shell_test" "$OUT/apo-shell" > "$OUT/apo-shell-test.txt"; then tail -20 "$OUT/apo-shell-test.txt"; echo "THE SHELL TEST FAILED"; exit 1; fi
 echo "apo_shell: the shell test builds and runs ($(wc -l < "$OUT/apo-shell-test.txt") report lines)"
 if [ -n "${MM_APO_REF:-}" ]; then
@@ -94,20 +98,20 @@ fi
 # stream reuses them instead of paying a plugin load; one that does not come back lets the worker close the hosts itself.
 # The test drives the real filter and judges it from the filter's own log: the same worker is reused inside the window
 # (no second "VST worker started"), and with no stream the worker logs its exit and goes.
-if ! g++ -O2 -std=c++17 -fpermissive -w -I tests-linux/apo_shell/inc -I apo -o "$OUT/warm_worker_test" apo/MicTuneAPO.cpp tests-linux/warm_worker_test.cpp -lm -lpthread; then echo "THE WARM WORKER TEST DOES NOT BUILD"; exit 1; fi
+if ! g++ -O2 -std=c++17 -fpermissive -w -I tests-linux/apo_shell/inc -I apo -o "$OUT/warm_worker_test" apo/MicTuneAPO.cpp tests-linux/warm_worker_test.cpp "$OUT/rnnoise_all.o" -lm -lpthread; then echo "THE WARM WORKER TEST DOES NOT BUILD"; exit 1; fi
 if ! "$OUT/warm_worker_test" "$OUT/warm-worker.log" > "$OUT/warm-worker-test.txt" 2>&1; then tail -20 "$OUT/warm-worker-test.txt"; echo "THE WARM WORKER TEST FAILED"; exit 1; fi
 grep -E 'measured:|WARM WORKER TEST' "$OUT/warm-worker-test.txt"
 # 1.7.3.46: the branch where a stream starts while the warm worker is closing. MM_PROBE_SLOW_CLOSE_MS makes that close
 # outlast the short re-lock wait, which is the margin the review measured at about 400 ms, so the wait-or-refuse path is
 # driven for real instead of argued. The test is the one that fails if the lock answers S_OK with a worker that is exiting.
-if ! g++ -O2 -std=c++17 -fpermissive -w -DMM_PROBE_SLOW_CLOSE_MS=2300 -I tests-linux/apo_shell/inc -I apo -o "$OUT/warm_close_race_test" apo/MicTuneAPO.cpp tests-linux/warm_close_race_test.cpp -lm -lpthread; then echo "THE WARM CLOSE RACE TEST DOES NOT BUILD"; exit 1; fi
+if ! g++ -O2 -std=c++17 -fpermissive -w -DMM_PROBE_SLOW_CLOSE_MS=2300 -I tests-linux/apo_shell/inc -I apo -o "$OUT/warm_close_race_test" apo/MicTuneAPO.cpp tests-linux/warm_close_race_test.cpp "$OUT/rnnoise_all.o" -lm -lpthread; then echo "THE WARM CLOSE RACE TEST DOES NOT BUILD"; exit 1; fi
 if ! "$OUT/warm_close_race_test" "$OUT/warm-close-race.log" > "$OUT/warm-close-race-test.txt" 2>&1; then tail -20 "$OUT/warm-close-race-test.txt"; echo "THE WARM CLOSE RACE TEST FAILED"; exit 1; fi
 grep -E 'the lock that lands|after that lock|WARM CLOSE RACE' "$OUT/warm-close-race-test.txt"
 # 1.7.3.46: the refusal and the retry. MM_PROBE_SLOW_CLOSE_MS is set above the old 20 s teardown bound on purpose, so the
 # close outlasts every wait a lock may do: the lock has to be refused, a retry has to be refused again until the worker has
 # really finished, and only then may a stream be started. This is the test that fails if a retry can answer S_OK with a
 # worker that is still inside its exit path.
-if ! g++ -O2 -std=c++17 -fpermissive -w -DMM_PROBE_SLOW_CLOSE_MS=21000 -I tests-linux/apo_shell/inc -I apo -o "$OUT/warm_refuse_test" apo/MicTuneAPO.cpp tests-linux/warm_refuse_test.cpp -lm -lpthread; then echo "THE WARM REFUSE TEST DOES NOT BUILD"; exit 1; fi
+if ! g++ -O2 -std=c++17 -fpermissive -w -DMM_PROBE_SLOW_CLOSE_MS=21000 -I tests-linux/apo_shell/inc -I apo -o "$OUT/warm_refuse_test" apo/MicTuneAPO.cpp tests-linux/warm_refuse_test.cpp "$OUT/rnnoise_all.o" -lm -lpthread; then echo "THE WARM REFUSE TEST DOES NOT BUILD"; exit 1; fi
 if ! "$OUT/warm_refuse_test" "$OUT/warm-refuse.log" > "$OUT/warm-refuse-test.txt" 2>&1; then tail -20 "$OUT/warm-refuse-test.txt"; echo "THE WARM REFUSE TEST FAILED"; exit 1; fi
 grep -E 'the lock that lands|the retry|after the close finished|WARM REFUSE' "$OUT/warm-refuse-test.txt"
 # MM_PROBE_TORN compiles the probe hook into apo/mm_scratch_pub.h, so the test can land the writer between the reader's
@@ -119,6 +123,18 @@ if ! gcc -O2 -Wall -pthread -o tests-linux/relock_grace_test tests-linux/relock_
 if ! tests-linux/relock_grace_test > "$OUT/relock-grace-test.txt"; then tail -10 "$OUT/relock-grace-test.txt"; echo "RE-LOCK GRACE TEST FAILED"; exit 1; fi
 tail -2 "$OUT/relock-grace-test.txt"
 if ! gcc -O2 -o tests-linux/apo_glue_test tests-linux/apo_glue_test.c -lm; then echo "APO GLUE TEST DID NOT BUILD"; exit 1; fi
+# 1.7.3.49: the built-in neural suppressor: what it does to noise and to speech, and the frame adapter for every block
+# size and rate (the delay it reports against the delay it really adds, no sample lost, no NaN).
+if ! gcc -O2 -Wall -I plugin -I plugin/rnnoise -o tests-linux/neural_test tests-linux/neural_test.c "$OUT/rnnoise_all.o" -lm; then echo "THE NEURAL TEST DID NOT BUILD"; exit 1; fi
+if ! tests-linux/neural_test > "$OUT/neural-test.txt"; then tail -25 "$OUT/neural-test.txt"; echo "THE NEURAL TEST FAILED"; exit 1; fi
+
+# 1.7.3.50: the neural stage through the real APO. Drives apo/MicTuneAPO.cpp with the apo_shell headers and the RNNoise
+# build, and checks that the spectral reducer cannot be left running underneath the neural stage, that an Off clean-up
+# means no neural stage, and that the stage really suppresses.
+if ! g++ -O2 -std=c++17 -fpermissive -w -I tests-linux/apo_shell/inc -I apo -o tests-linux/neural_apo_test apo/MicTuneAPO.cpp tests-linux/neural_apo_test.cpp "$OUT/rnnoise_all.o" -lm -lpthread; then echo "THE NEURAL APO TEST DID NOT BUILD"; exit 1; fi
+if ! tests-linux/neural_apo_test "$OUT/../neural-apo-test.log" > "$OUT/neural-apo-test.txt"; then tail -25 "$OUT/neural-apo-test.txt"; echo "THE NEURAL APO TEST FAILED"; exit 1; fi
+cat "$OUT/neural-apo-test.txt"
+grep -E 'noise|speech|adapter|SWITCH|NEURAL TEST' "$OUT/neural-test.txt" | tail -12
 if ! tests-linux/apo_glue_test > "$OUT/apo-glue-test.txt"; then tail -20 "$OUT/apo-glue-test.txt"; echo "APO GLUE TEST FAILED"; exit 1; fi
 # 1.7.3.31: what each stage that cannot be switched off does to a clean tone and to a voice at his level. It reports
 # rather than passes: the point is the number (a stage that clips would show a harmonic at -40 dB, not -100).

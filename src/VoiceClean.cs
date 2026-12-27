@@ -41,6 +41,32 @@ public sealed record VoiceParams(
 
     public VoiceParams WithPreset(VoicePreset p) => p == VoicePreset.Custom ? this with { Preset = p } : Of(p);
 
+    /// <summary>
+    /// 1.7.3.51, his rule: the neural stage runs only while the voice clean-up is Off. Any clean-up that is on means no
+    /// neural stage, whatever its dB says, so two suppressors can never work on one signal. The window refuses the tick
+    /// and says why, and it never touches the preset: 1.7.3.50 turned the preset into Custom to force the clean-up on,
+    /// which is the bug he reported.
+    /// </summary>
+    public static bool NeuralAllowed(VoiceParams v) => !v.On;
+
+    /// <summary>
+    /// 1.7.3.52: the flag as it may actually be stored, for a wanted value and a clean-up. Every path that can set it
+    /// goes through this one function (the tick box, the preset list, the Customize window's callback), so the window and
+    /// the filter cannot disagree: with any clean-up that is on, the answer is false.
+    /// </summary>
+    public static bool NeuralFor(VoiceParams v, bool wanted) => wanted && NeuralAllowed(v);
+
+    /// <summary>The wet/dry mix, as a percentage of the original signal mixed back under the model's output. 0 is the
+    /// model alone (the default, so nothing changes until he moves it); 100 is the original signal.</summary>
+    public static int NeuralMixClamped(int pct) => Math.Clamp(pct, 0, 100);
+
+    /// <summary>
+    /// 1.7.3.50: the noise reduction amount the window shows. While the neural stage is on the filter forces the spectral
+    /// reducer to 0 dB, so the window shows 0 rather than a number that is not running. The saved amount is untouched and
+    /// comes back when the box is unticked.
+    /// </summary>
+    public static double NoiseReductionShown(VoiceParams v, bool neural) => neural ? 0 : v.NoiseReductionDb;
+
     public VoiceParams Clamped() => this with
     {
         HighPassHz = Math.Clamp(HighPassHz, 0, 300),

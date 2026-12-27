@@ -116,7 +116,18 @@ Try-Do 'mono hint' {
     $oa = Get-ItemProperty ($mt + '\OwnApo') -ErrorAction SilentlyContinue
     if ($oa -and $oa.MonoOn -eq 1) {
         $wl = $oa.MonoWeightLeftX1000; $wr = $oa.MonoWeightRightX1000
-        if ($oa.LiveMono -eq 2) { Say ("MONO: active on a stream with 2 or more channels. Weights left " + $wl + ", right " + $wr + " (x1000). 1000/0 copies the left channel to both sides.") }
+        if ($oa.LiveMono -eq 2) {
+            # 1.7.3.56: say what HIS weights do, worked out from the weights. The filter makes each sample
+            # wl*left + wr*right (apo/mm_apo_glue.h:61), so 1000/0 copies the LEFT channel and 0/1000 copies the RIGHT.
+            # The old line printed "1000/0 copies the left channel" after printing his own weights, which read as if it
+            # described them.
+            $what = 'a mix of both channels at those weights'
+            if ($wl -ge 990 -and [math]::Abs($wr) -lt 10) { $what = 'the LEFT channel alone, copied to both sides' }
+            elseif ([math]::Abs($wl) -lt 10 -and $wr -ge 990) { $what = 'the RIGHT channel alone, copied to both sides' }
+            elseif ($wl -ge 490 -and $wl -le 510 -and $wr -ge 490 -and $wr -le 510) { $what = 'both channels averaged' }
+            elseif ($wl -ge 490 -and $wl -le 510 -and $wr -le -490 -and $wr -ge -510) { $what = 'the two channels mixed with the right inverted' }
+            Say ("MONO: active on a stream with 2 or more channels. Weights left " + $wl + ", right " + $wr + " (x1000): each sample is (" + $wl + "/1000 x left) + (" + $wr + "/1000 x right), so this takes " + $what + ".")
+        }
         elseif ($oa.LiveMono -eq 1) { Say ("MONO: ON, but the open stream has ONE channel (LiveLockChannels " + $oa.LiveLockChannels + "). Nothing to mix: a one-channel stream is mono already. If sound still comes from one side only, the stereo split happens in the app or on another microphone, not in this filter.") }
         else { Say 'MONO: ON, but the filter has not seen a stream since this was read (no LiveMono). Open the app that uses the microphone, speak, and run diagnose again.' }
     }
@@ -172,8 +183,20 @@ Try-Do 'installed set' {
     if ($eps) { Say ('The filter is installed on these microphone endpoints (comma separated): ' + $eps) }
     $act = (Get-ItemProperty ($mt + '\OwnApo') -ErrorAction SilentlyContinue).ActiveEndpoint
     if ($act) { Say ('The ACTIVE microphone is: ' + $act + ' (only this one is processed; the others pass sound through unchanged)') } else { Say 'No ActiveEndpoint value: every installed microphone is processed (1.5.7 behavior).' }
+    # 1.7.3.56: the filter prefers OwnApo\Devices\<its own endpoint guid> over the global key when that key exists
+    # (apo/MicTuneAPO.cpp LoadSnap), so the profile it reads has to be in this report in full, not only by name. The
+    # filter also logs the key it read as "settings key read: ..." so the two can be compared.
     $dev = Get-Item ($mt + '\OwnApo\Devices') -ErrorAction SilentlyContinue
-    if ($dev) { foreach ($sub in Get-ChildItem ($mt + '\OwnApo\Devices')) { Say ('Per-microphone settings profile: ' + $sub.PSChildName) } } else { Say 'No per-microphone settings profiles yet (they are written when a microphone is chosen and a setting changes).' }
+    if ($dev) {
+        foreach ($sub in Get-ChildItem ($mt + '\OwnApo\Devices')) {
+            $isActive = $false
+            if ($act) { $isActive = $act -like ('*' + $sub.PSChildName + '*') }
+            if ($isActive) { Say ('Per-microphone settings profile: ' + $sub.PSChildName + '  <-- the ACTIVE microphone: its filter reads THIS key instead of the global one above, in full:') }
+            else { Say ('Per-microphone settings profile: ' + $sub.PSChildName + '  (not the active microphone: its filter passes sound through, so this key changes nothing right now)') }
+            RegVals ($mt + '\OwnApo\Devices\' + $sub.PSChildName)
+        }
+        if (-not $act) { Say 'There is no ActiveEndpoint value, so every installed microphone is processed and each one reads its own profile key above; one with no key of its own reads the global key.' }
+    } else { Say 'No per-microphone settings profiles yet (they are written when a microphone is chosen and a setting changes).' }
 }
 Sec 'Microphones on this computer (the filter is on the one marked)'
 $cap = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture'
@@ -225,6 +248,64 @@ Try-Do 'health' {
     Say 'Recent driver installs in Windows Update / setup (last 10 that mention audio or sound):'
     $wu = Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-WindowsUpdateClient'} -MaxEvents 80 -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'audio|sound|Realtek' } | Select-Object -First 10
     foreach ($e in $wu) { $m = ($e.Message -replace '\s+', ' '); if ($m.Length -gt 200) { $m = $m.Substring(0, 200) }; Say ('   ' + $e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss') + ' ' + $m) }
+}
+
+Sec 'Neural noise removal (1.7.3.50)'
+Try-Do 'neural suppressor' {
+    $oa = Get-ItemProperty ($mt + '\OwnApo') -ErrorAction SilentlyContinue
+    if (-not $oa) { Say 'No OwnApo key yet: the filter has not read any settings on this computer.' }
+    else {
+        $nn = $oa.NeuralNoise
+        $nd = $oa.NoiseDbX10
+        if ($nn -ne 1) {
+            $ndb = 'not set'
+            if ($null -ne $nd) { $ndb = ([math]::Round([double]([int]$nd) / 10.0, 1)).ToString() + ' dB' }
+            Say ('Neural noise removal is OFF (NeuralNoise ' + $nn + '). The voice clean-up uses its dB noise reduction instead: NoiseDbX10 ' + $nd + ', that is ' + $ndb + '.')
+        }
+        else {
+            Say ('Neural noise removal is ON (NeuralNoise 1): the filter runs RNNoise, the model built into MicTuneAPO.dll, instead of the dB noise reduction, so NoiseDbX10 (' + $nd + ') is not used.')
+            # 1.7.3.50: what the FILTER ran, not what the app meant. 1.7.3.49 left the spectral reducer at the preset's
+            # 4, 6 or 12 dB underneath the neural stage, and this line is how that shows.
+            if ($null -ne $oa.LiveNeuralNoiseDbX10) {
+                $ln = [math]::Round([double]([int]$oa.LiveNeuralNoiseDbX10) / 10.0, 1)
+                if ($ln -gt 0.0) { Say ('MISMATCH: the filter ran the spectral reducer at ' + $ln + ' dB underneath the neural stage, which is the 1.7.3.49 fault: two suppressors on the same sound. The 1.7.3.50 filter takes it to zero.') }
+                else { Say ('The filter confirms it: the spectral reducer was at ' + $ln + ' dB, so the neural stage was the only suppressor running.') }
+            }
+            else { Say 'The filter has not recorded what it ran yet (no LiveNeuralNoiseDbX10), so it may not have run since the update. Open the app that uses the microphone and run diagnose again.' }
+            Say 'Its delay is one model frame: 480 samples at 48 kHz (10 ms) when the stream arrives in 480-sample blocks, which is what a 10 ms period at 48 kHz gives, and 960 samples (20 ms) with any other block size. At another sample rate the same figure is scaled to that rate, plus the resampler.'
+            if ($null -ne $oa.Stages -and ($oa.Stages -band 2) -eq 0) { Say 'MISMATCH: Stages switches the voice clean-up off, and the neural stage belongs to the voice clean-up, so nothing is being removed even though it is ticked.' }
+            if ($null -ne $oa.LiveNeural) {
+                if ($oa.LiveNeural -eq 1) {
+                    $rs = ''
+                    if ($oa.LiveNeuralResampled -eq 1) { $rs = ', with the resampler (the stream was not 48 kHz)' }
+                    Say ('The filter ran the stage on its last stream and added ' + $oa.LiveNeuralDelay + ' samples of delay' + $rs + '.')
+                }
+                else { Say 'The filter has run since this was ticked and did NOT run the stage (LiveNeural 0): the setting had not reached it yet, or the voice clean-up is switched off.' }
+            }
+            # 1.7.3.50: the three facts he asked for, in one line, from the filter's own report rather than from the app's intent.
+            $st = 'not recorded yet'
+            if ($null -ne $oa.LiveNeural) { if ($oa.LiveNeural -eq 1) { $st = 'on' } else { $st = 'off' } }
+            $db = 'not recorded yet'
+            if ($null -ne $oa.LiveNeuralNoiseDbX10) { $db = ([math]::Round([double]([int]$oa.LiveNeuralNoiseDbX10) / 10.0, 1)).ToString() + ' dB' }
+            $dl = 'not recorded yet'
+            if ($null -ne $oa.LiveNeuralDelay) { $dl = [string]$oa.LiveNeuralDelay + ' samples' }
+            Say ('What the filter is actually running: neural stage ' + $st + '; the spectral reducer at ' + $db + '; delay in force ' + $dl + '.')
+            # 1.7.3.56: three facts that used to be one field, published every two seconds while the stream is open.
+            if ($null -ne $oa.LiveLoadedOn -or $null -ne $oa.LiveNeuralRunning) {
+                $told = 'not recorded'; $doing = 'not recorded'; $loadedOn = 'not recorded'
+                if ($null -ne $oa.LiveNeural) { if ($oa.LiveNeural -eq 1) { $told = 'on' } else { $told = 'off' } }
+                if ($null -ne $oa.LiveNeuralRunning) { if ($oa.LiveNeuralRunning -eq 1) { $doing = 'RUNNING on the sound now' } else { $doing = 'not running' } }
+                if ($null -ne $oa.LiveLoadedOn) { if ($oa.LiveLoadedOn -eq 1) { $loadedOn = 'on' } else { $loadedOn = 'off' } }
+                Say ('Told / running / loaded: the filter was last TOLD the neural stage is ' + $told + '; the stage is ' + $doing + '; the voice clean-up it loaded is ' + $loadedOn + '. These are read every two seconds while the microphone is open, so they describe the stream you have open now, not the last one that ended.')
+                if ($told -eq 'on' -and $doing -eq 'not running') { Say 'MISMATCH: the filter was told to run the neural stage and is not running it. Either the voice clean-up it loaded is on (the stage only runs while the clean-up is Off), or the stream is not open at this moment.' }
+                if ($told -eq 'on' -and $doing -ne 'not recorded' -and $oa.LiveNeuralRunning -eq 1 -and $oa.NoiseDbX10 -eq 0) { Say 'The stage is running now, so any remaining noise is what the model did not remove, not a setting that did not arrive.' }
+            }
+            Say ('The noise reduction box in Customize shows 0 while this is ticked, which is what the filter runs; the amount saved in the settings (NoiseDbX10 ' + $nd + ') is kept and comes back when the box is unticked.')
+            $lv = $oa.FilterVersion
+            if ($lv) { Say ('The filter that last ran reports version ' + $lv + '. The neural stage exists from 1.7.3.49: a filter older than that has no such stage and ignores NeuralNoise, so the sound would be exactly as before.') }
+            else { Say 'The filter has not written its version yet (FilterVersion is empty), so it may not have run since the update. Open the app that uses the microphone and run diagnose again.' }
+        }
+    }
 }
 
 Sec 'VST host (1.7.0.5, experimental)'

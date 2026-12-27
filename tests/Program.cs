@@ -241,7 +241,7 @@ Check(cfg.Contains(ApoSetup.ConfigVersionTag), "config has version tag");
     Check(!form.Contains("Task.Run("), "the window never runs audio work on the thread pool");
     var proj = File.ReadAllText(Path.Combine(src, "MicTune.csproj"));
     Check(proj.Contains("<PublishTrimmed>false</PublishTrimmed>") && proj.Contains("<BuiltInComInteropSupport>true</BuiltInComInteropSupport>") && !proj.Contains("<PublishAot>true"), "publish keeps COM interop (no trimming, no AOT)");
-    Check(proj.Contains("<Version>1.7.3.48</Version>") && proj.Contains("<FileVersion>1.7.3.48</FileVersion>"), "version 1.7.3.48");
+    Check(proj.Contains("<Version>1.7.3.58</Version>") && proj.Contains("<FileVersion>1.7.3.58</FileVersion>"), "version 1.7.3.58");
     Check(proj.Contains("<SelfContained>true</SelfContained>") && proj.Contains("<PublishTrimmed>false</PublishTrimmed>") && proj.Contains("<PublishAot>false</PublishAot>"), "1.6.2: self-contained, never trimmed or AOT");
     { var nsi = File.ReadAllText(Path.Combine(src, "..", "installer", "MicTune.nsi")); Check(!nsi.Contains("CheckDotnet") && !nsi.Contains("DOTNET_URL"), "Setup does not ask for .NET"); Check(!nsi.Contains("SecStartup") && !nsi.Contains("WriteRegStr HKCU \"${RUNKEY}\"") && nsi.Contains("RemoveStartupEntries") && nsi.Contains("EnumRegKey $R1 HKU"), "1.7.1.0: Setup has no startup page and never writes a Run entry; the uninstaller removes it"); 
       int rse = nsi.IndexOf("!macro RSE un"); string rseBody = nsi.Substring(rse, nsi.IndexOf("!macroend", rse) - rse);
@@ -576,7 +576,7 @@ string FindUp(string name) { var d = new DirectoryInfo(AppContext.BaseDirectory)
         Check(readme.Contains("INSTALLING OVER MONO MIC OR MICTUNE") && readme.Contains("Since 1.7.3.15 the program lives in C:\\Program Files\\SoundSetup") && readme.Contains("reads the old folder from the uninstall entry") && readme.Contains("You keep one app") && readme.Contains("keeps that folder and does not move it"), "1.7.3.10: the Read me explains the rename and what Setup does to the old MicTune install, including the move to the new folder");
         Check(readme.Contains("C:\\ProgramData\\SoundSetup") && readme.Contains("C:\\ProgramData\\MicTune"), "1.7.3.30: the Read me names both log folders: the app's health log in ProgramData\\SoundSetup and the filter's own log in ProgramData\\MicTune");
         string keys = File.ReadAllText(Path.Combine(FindUp("src"), "..", "docs", "SHORTCUT-KEYS.txt"));
-        Check(keys.Contains("SoundSetup 1.7.3.48 - shortcut keys") && keys.Contains("Alt+0        Keyboard shortcuts") && keys.Contains("Win+F3       Louder") && keys.Contains("Ctrl+Win+F3  Louder") && keys.Contains("Ctrl+Alt+F10 Mute or unmute the microphone chosen in SoundSetup") && keys.Contains("a function key (F1 to F24) on its own"), "1.7.3.10: the shortcut keys list is current: the volume keys, the mute key, the Keyboard shortcuts window and the recording rule");
+        Check(keys.Contains("SoundSetup 1.7.3.58 - shortcut keys") && keys.Contains("Alt+0        Keyboard shortcuts") && keys.Contains("Win+F3       Louder") && keys.Contains("Ctrl+Win+F3  Louder") && keys.Contains("Ctrl+Alt+F10 Mute or unmute the microphone chosen in SoundSetup") && keys.Contains("a function key (F1 to F24) on its own"), "1.7.3.10: the shortcut keys list is current: the volume keys, the mute key, the Keyboard shortcuts window and the recording rule");
         string diag = File.ReadAllText(Path.Combine(FindUp("src"), "..", "publish", "diagnose.ps1"));
         /* 1.7.3.31: the app moved its own health log to ProgramData\SoundSetup in 1.7.3.30, so diagnose has to read two
            folders now: the filter's and the VST host's logs are still in MicTune, and the app's health log is in
@@ -767,6 +767,37 @@ string FindUp(string name) { var d = new DirectoryInfo(AppContext.BaseDirectory)
     var wasMine = System.Text.Json.JsonSerializer.Deserialize<Settings>("{\"SettingsVersion\":3,\"VoicePreset\":4,\"VoiceHighPassHz\":90,\"VoiceNoiseDb\":8}")!;
     wasMine.Upgrade();
     Check(wasMine.VoiceHighPassHz == 90 && Math.Abs(wasMine.VoiceNoiseDb - 8) < 0.001 && !wasMine.VoiceLowEndFix, "1.7.3.23: voice values set by hand are left alone");
+    {
+        /* 1.7.3.51, his rule: the neural stage runs only while the voice clean-up is Off. Fails if the rule is removed
+           (the two would be allowed together) or if it goes back to rewriting a preset. */
+        Check(!VoiceParams.NeuralFor(VoiceParams.Of(VoicePreset.Voice), true) &&
+              !VoiceParams.NeuralFor(new VoiceParams(VoicePreset.Custom, 80, 12, true, -40, 25, true, true), true) &&
+              VoiceParams.NeuralFor(VoiceParams.Off, true) && !VoiceParams.NeuralFor(VoiceParams.Off, false),
+            "the flag as it is stored is false for any clean-up that is on (a preset with 12 dB too), and true only for Off");
+        Check(!VoiceParams.NeuralAllowed(VoiceParams.Of(VoicePreset.Voice)) &&
+              !VoiceParams.NeuralAllowed(VoiceParams.Of(VoicePreset.Light)) &&
+              !VoiceParams.NeuralAllowed(VoiceParams.Of(VoicePreset.StrongNoise)) &&
+              !VoiceParams.NeuralAllowed(new VoiceParams(VoicePreset.Custom, 80, 10, true, -40, 25, true, true)) &&
+              VoiceParams.NeuralAllowed(VoiceParams.Off),
+            "the neural stage is allowed only while the voice clean-up is Off, on every preset and on Custom");
+        Check(VoiceParams.NeuralMixClamped(-5) == 0 && VoiceParams.NeuralMixClamped(35) == 35 && VoiceParams.NeuralMixClamped(180) == 100,
+            "the wet/dry mix is clamped to 0 to 100, and 0 is the model alone");
+        /* 1.7.3.51: a microphone's profile carries the preset names now. A profile from an older build has none, and
+           then the old on/off rule applies; a name that is not a real preset is treated the same way. */
+        Check(ProfileMap.Voice(2, 1) == VoicePreset.Voice && ProfileMap.Voice(3, 1) == VoicePreset.StrongNoise &&
+              ProfileMap.Voice(0, 0) == VoicePreset.Off && ProfileMap.Voice(4, 1) == VoicePreset.Custom &&
+              ProfileMap.Voice(null, 1) == VoicePreset.Custom && ProfileMap.Voice(null, 0) == VoicePreset.Off &&
+              ProfileMap.Voice(99, 1) == VoicePreset.Custom,
+            "the voice preset comes back from the profile by name, and an old profile still reads on as Custom and off as Off");
+        Check(ProfileMap.Eq(1, 1) == EqPreset.ClearVoice && ProfileMap.Eq(2, 1) == EqPreset.Warm && ProfileMap.Eq(null, 0) == EqPreset.Natural &&
+              ProfileMap.Eq(null, 1) == EqPreset.Custom &&
+              ProfileMap.Comp(2, 1) == CompPreset.Medium && ProfileMap.Comp(null, 0) == CompPreset.Off &&
+              ProfileMap.SBoost(2, 1) == SBoostPreset.Normal && ProfileMap.SBoost(null, 0) == SBoostPreset.Off,
+            "the equalizer, compressor and S-boost presets come back by name too, with the old rule for an old profile");
+        Check(ProfileMap.LoadProfile(false, true) && !ProfileMap.LoadProfile(true, true) && !ProfileMap.LoadProfile(false, false) &&
+              !ProfileMap.LoadProfile(true, false),
+            "a microphone's profile is loaded only when the app's settings belong to a different microphone and that microphone has one, so no save can make the load unreachable");
+    }
     var vc = new VoiceParams(VoicePreset.Custom, 999, 99, true, -999, 999, true, true).Clamped();
     Check(vc.HighPassHz == 300 && vc.NoiseReductionDb == 20 && vc.GateDb == -70 && vc.GateRangeDb == 40, "voice values are clamped");
     var st0 = new Settings();
@@ -1092,7 +1123,7 @@ Check(OwnApo.HasEqualizerApo(new[] { "x", "{eacd2258-fcac-4ff4-b36d-419e924a6d79
         Check(brs20.Contains("-DOUTFILE=\"$OUT/SoundSetup-$V-Setup.exe\"") && brs20.Contains("sha256sum \"SoundSetup-$V-Setup.exe\" > \"SoundSetup-$V-Setup.exe.sha256\"") && !brs20.Contains("MicTune-$V-Setup"), "1.7.3.20: the build writes SoundSetup-<version>-Setup.exe and its checksum, and nothing under the old name");
         Check(nsi2.Contains("!define OUTFILE \"SoundSetup-${VERSION}-Setup.exe\""), "1.7.3.20: the installer's own default output name is the SoundSetup one");
         string readme20 = File.ReadAllText(Path.Combine(FindUp("installer"), "..", "publish", "README.txt"));
-        Check(readme20.Contains("Run SoundSetup-1.7.3.48-Setup.exe.") && !readme20.Contains("MicTune-1.7.3.46-Setup.exe"), "1.7.3.20: the Read me tells him to run the SoundSetup Setup");
+        Check(readme20.Contains("Run SoundSetup-1.7.3.58-Setup.exe.") && !readme20.Contains("MicTune-1.7.3.46-Setup.exe"), "1.7.3.20: the Read me tells him to run the SoundSetup Setup");
     }
 
     // 1.7.3.21: the mute hotkey mutes the microphone chosen in the app, not the Windows default recording device.
@@ -1527,6 +1558,43 @@ if (Environment.GetEnvironmentVariable("MICTUNE_DUMP") is string dumpDir && dump
                 "1.7.3.40: an app with two playing sessions has both of them turned, and its silent one is left alone");
             var quiet = new[] { new VolumeKeys.Session(0, "", false, "Unigram.Telegram_8wekyb3d8bbwe!App/0"), new VolumeKeys.Session(0, "", false, "Unigram.Telegram_8wekyb3d8bbwe!App/1") };
             Check(VolumeKeys.PickSessions(0, "", quiet, "Unigram.Telegram_8wekyb3d8bbwe").Count == 1, "1.7.3.40: with nothing playing, one session is still turned, as before");
+
+            // 1.7.3.58: a UWP app's window belongs to ApplicationFrameHost, and the host carries no package, so the
+            // package match was handed an empty name and the keys said "ApplicationFrameHost is not playing any audio".
+            // These checks fail without the host being looked through.
+            Check(VolumeKeys.PickSession(0, "ApplicationFrameHost", unigram, "") == -1,
+                "1.7.3.58: the old path, stated as the bug: a host window with no package finds nothing, which is the sentence he heard");
+            var hosted = VolumeKeys.Identify("ApplicationFrameHost", "", "Unigram", "Unigram.Telegram_8wekyb3d8bbwe", "", true);
+            Check(hosted.Name == "Unigram" && hosted.Package == "Unigram.Telegram_8wekyb3d8bbwe",
+                "1.7.3.58: a host window is resolved to the app behind it, with that app's package family name");
+            Check(VolumeKeys.PickSession(0, hosted.Name, unigram, hosted.Package) == 0,
+                "1.7.3.58: with the host looked through, the packaged app's session is found and can be turned");
+            /* 1.7.3.58, THE BLOCKING ONE: these are the shapes Foreground really builds, title included, for a window that
+               is NOT a host. 1.7.3.58 answered with the window title, so every desktop app would have been announced by
+               whatever was on screen. The gate must send all three to the image name. */
+            Check(VolumeKeys.Identify("chrome", "", null, null, "Gmail - Inbox (3) - Google Chrome", false) == ("Chrome", ""),
+                "1.7.3.58: a desktop app with a window title is still named by its image, never by the title (Chrome)");
+            Check(VolumeKeys.Identify("notepad", "", null, null, "Untitled - Notepad", false) == ("Notepad", ""),
+                "1.7.3.58: the same for Notepad, whose title carries the document name");
+            Check(VolumeKeys.Identify("explorer", "", null, null, "Downloads", false) == ("Explorer", ""),
+                "1.7.3.58: the same for Explorer, whose title is a folder name");
+            Check(VolumeKeys.Identify("chrome", "", "chrome", "", "Gmail - Inbox (3) - Google Chrome", false) == ("Chrome", ""),
+                "1.7.3.58: a non-host window keeps its image name even if a look-through value is passed by mistake");
+            Check(VolumeKeys.Name("Telegram.Desktop") == "Telegram.Desktop" && VolumeKeys.Name("Telegram.Desktop.exe") == "Telegram.Desktop",
+                "1.7.3.58: a dotted image name is spoken whole, not cut to its first label");
+            Check(VolumeKeys.Identify("unigram", "Unigram.Telegram_8wekyb3d8bbwe", null, null, "", false) == ("Unigram", "Unigram.Telegram_8wekyb3d8bbwe"),
+                "1.7.3.58: a packaged app whose window belongs to its own process still works");
+            Check(VolumeKeys.Identify("ApplicationFrameHost", "", "", "", "Unigram", true) == ("Unigram", ""),
+                "1.7.3.58: a HOST window with nothing behind it is named by its title, never ApplicationFrameHost");
+            Check(VolumeKeys.Identify("ApplicationFrameHost", "", "someapp", "", "", true) == ("Someapp", ""),
+                "1.7.3.58: a desktop app hosted inside a host window is named by its own image");
+            var twoApps = new[] {
+                new VolumeKeys.Session(0, "", true, "Unigram.Telegram_8wekyb3d8bbwe!App/0"),
+                new VolumeKeys.Session(0, "", true, "Microsoft.ZuneMusic_8wekyb3d8bbwe!App/0"),
+            };
+            var twoPicked = VolumeKeys.PickSessions(0, "Unigram", twoApps, hosted.Package);
+            Check(twoPicked.Count == 1 && twoPicked[0] == 0,
+                "1.7.3.58: two apps sharing one host are told apart by the package in each session identifier, and the one turned is Unigram's (index 0), not the other app's (index 1)");
             var mixed = new[] { new VolumeKeys.Session(9, "chrome.exe", true, "9|chrome.exe|0"), new VolumeKeys.Session(9, "chrome.exe", false, "9|chrome.exe|1") };
             Check(VolumeKeys.PickSessions(9, "chrome.exe", mixed).Count == 1, "1.7.3.40: a silent helper session of the same app is not moved when one is playing");
         }
@@ -2199,17 +2267,57 @@ if (Environment.GetEnvironmentVariable("MICTUNE_DUMP") is string dumpDir && dump
     string nsi = File.ReadAllText(Path.Combine(root, "..", "installer", "MicTune.nsi"));
     string csproj = File.ReadAllText(Path.Combine(root, "..", "src", "MicTune.csproj"));
     string cpp = File.ReadAllText(Path.Combine(root, "MicTuneAPO.cpp"));
-    string notes = Path.Combine(root, "..", "releases", "RELEASE-NOTES-1.7.3.48.md");
-    Check(br.Contains("V=1.7.3.48") && nsi.Contains("!define VERSION \"1.7.3.48\"") && csproj.Contains("<Version>1.7.3.48</Version>") &&
-          csproj.Contains("<AssemblyVersion>1.7.3.48</AssemblyVersion>") && csproj.Contains("<FileVersion>1.7.3.48</FileVersion>") &&
+    string notes = Path.Combine(root, "..", "releases", "RELEASE-NOTES-1.7.3.58.md");
+    Check(br.Contains("V=1.7.3.58") && nsi.Contains("!define VERSION \"1.7.3.58\"") && csproj.Contains("<Version>1.7.3.58</Version>") &&
+          csproj.Contains("<AssemblyVersion>1.7.3.58</AssemblyVersion>") && csproj.Contains("<FileVersion>1.7.3.58</FileVersion>") &&
           cpp.Contains("#define MT_FILTER_VERSION MM_BUILD_VERSION_W") && File.Exists(notes) &&
-          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("\"1.7.3.48\"") &&
-          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("L\"1.7.3.48\"") &&
+          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("\"1.7.3.58\"") &&
+          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("L\"1.7.3.58\"") &&
           File.ReadAllText(Path.Combine(root, "MicTuneVstHost.c")).Contains("MM_BUILD_VERSION") &&
-          File.ReadAllText(Path.Combine(root, "..", "publish", "NOTICE.txt")).StartsWith("SoundSetup 1.7.3.48 - NOTICE") &&
-          File.ReadAllText(Path.Combine(root, "..", "publish", "README.txt")).StartsWith("SoundSetup 1.7.3.48, by") &&
-          File.ReadAllText(Path.Combine(root, "..", "docs", "SHORTCUT-KEYS.txt")).StartsWith("SoundSetup 1.7.3.48 - shortcut keys"),
-        "1.7.3.48: the build script, the installer, the project and the filter all say 1.7.3.48, the release notes exist, and so do the three files the packages ship (NOTICE, README, shortcut keys)");
+          File.ReadAllText(Path.Combine(root, "..", "publish", "NOTICE.txt")).StartsWith("SoundSetup 1.7.3.58 - NOTICE") &&
+          File.ReadAllText(Path.Combine(root, "..", "publish", "README.txt")).StartsWith("SoundSetup 1.7.3.58, by") &&
+          File.ReadAllText(Path.Combine(root, "..", "docs", "SHORTCUT-KEYS.txt")).StartsWith("SoundSetup 1.7.3.58 - shortcut keys"),
+        "1.7.3.58: the build script, the installer, the project and the filter all say 1.7.3.58, the release notes exist, and so do the three files the packages ship (NOTICE, README, shortcut keys)");
+}
+
+// 1.7.3.49: the RNNoise notice has to travel with the program, not only sit in the repository. The BSD 3-Clause binary
+// clause is the one that bites, so the text, the Xiph.Org copyright line and the vendored licence file are checked in
+// the two files both packages ship, in the About text the app shows, and next to the source. Source text, and the point
+// is that it is present in the files that are shipped.
+{
+    string root = FindUp("apo");
+    string lic = File.ReadAllText(Path.Combine(root, "..", "publish", "LICENSES.txt"));
+    string not = File.ReadAllText(Path.Combine(root, "..", "NOTICE.txt"));
+    string about = File.ReadAllText(Path.Combine(root, "..", "src", "AboutInfo.cs"));
+    string copying = Path.Combine(root, "..", "plugin", "rnnoise", "COPYING");
+    string vend = File.ReadAllText(Path.Combine(root, "..", "plugin", "rnnoise", "README-VENDORED.txt"));
+    Check(File.Exists(copying) && File.ReadAllText(copying).Contains("Copyright (c) 2005-2017, Xiph.Org Foundation") &&
+          lic.Contains("3. RNNoise 0.1.1") && lic.Contains("Copyright (c) 2005-2017 Xiph.Org Foundation") &&
+          lic.Contains("Neither the name of the Xiph.Org Foundation nor the names of its contributors") &&
+          lic.Contains("Redistributions in binary form must reproduce the above copyright notice") &&
+          not.Contains("7. RNNoise (BSD 3-Clause)") && not.Contains("Xiph.Org Foundation") &&
+          about.Contains("RNNoise 0.1.1") && about.Contains("BSD 3-Clause") &&
+          vend.Contains("tag v0.1.1"),
+        "1.7.3.49: the RNNoise BSD 3-Clause notice and the Xiph.Org copyright line are in LICENSES.txt (entry 3, with the full text), NOTICE.txt (entry 7), the About text, and plugin/rnnoise/COPYING next to the vendored source");
+    string br = File.ReadAllText(Path.Combine(root, "..", "build-release.sh"));
+    Check(br.Contains("publish/LICENSES.txt publish/NOTICE.txt") && br.Contains("README.txt LICENSES.txt NOTICE.txt COPYING.txt"),
+        "1.7.3.49: LICENSES.txt and NOTICE.txt are in the folder both packages are built from, so the notice reaches the installer and the portable build");
+}
+
+// 1.7.3.49: the neural switch is one setting with one meaning on both sides. The app writes it, the filter reads it, and
+// the filter takes the spectral reducer as zero while it is on (two suppressors in series eat the consonants).
+{
+    string root = FindUp("apo");
+    string own = File.ReadAllText(Path.Combine(root, "..", "src", "OwnApo.cs"));
+    string set = File.ReadAllText(Path.Combine(root, "..", "src", "Settings.cs"));
+    string cpp = File.ReadAllText(Path.Combine(root, "MicTuneAPO.cpp"));
+    string st = File.ReadAllText(Path.Combine(root, "mm_stages.h"));
+    Check(own.Contains("\"NeuralNoise\"") && set.Contains("public bool VoiceNeural") && cpp.Contains("L\"NeuralNoise\"") &&
+          cpp.Contains("p.noise_db = mm_stages_noise_db((int)s->neural, p.noise_db);") &&
+          cpp.Contains("(ReadDwordFrom(key, L\"NeuralNoise\", 0) != 0 && !p.on)") &&
+          st.Contains("if (neural && vp && vp->on) *neural = 0;") &&
+          st.Contains("static double mm_stages_noise_db"),
+        "1.7.3.51: the app writes NeuralNoise, the filter reads it, the stage runs only while the clean-up is Off (his rule), the dB is forced to 0 while it is on and that decision sits immediately before the copy the filter runs. Source text: the behaviour is proved by tests-linux/neural_apo_test.cpp");
 }
 
 // 1.7.3.43: the portable package has the 32-bit host too. It was copied into dist/SoundSetup but left out of the zip, so
