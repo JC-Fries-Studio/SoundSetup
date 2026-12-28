@@ -241,7 +241,7 @@ Check(cfg.Contains(ApoSetup.ConfigVersionTag), "config has version tag");
     Check(!form.Contains("Task.Run("), "the window never runs audio work on the thread pool");
     var proj = File.ReadAllText(Path.Combine(src, "MicTune.csproj"));
     Check(proj.Contains("<PublishTrimmed>false</PublishTrimmed>") && proj.Contains("<BuiltInComInteropSupport>true</BuiltInComInteropSupport>") && !proj.Contains("<PublishAot>true"), "publish keeps COM interop (no trimming, no AOT)");
-    Check(proj.Contains("<Version>1.7.3.58</Version>") && proj.Contains("<FileVersion>1.7.3.58</FileVersion>"), "version 1.7.3.58");
+    Check(proj.Contains("<Version>1.7.3.59</Version>") && proj.Contains("<FileVersion>1.7.3.59</FileVersion>"), "version 1.7.3.59");
     Check(proj.Contains("<SelfContained>true</SelfContained>") && proj.Contains("<PublishTrimmed>false</PublishTrimmed>") && proj.Contains("<PublishAot>false</PublishAot>"), "1.6.2: self-contained, never trimmed or AOT");
     { var nsi = File.ReadAllText(Path.Combine(src, "..", "installer", "MicTune.nsi")); Check(!nsi.Contains("CheckDotnet") && !nsi.Contains("DOTNET_URL"), "Setup does not ask for .NET"); Check(!nsi.Contains("SecStartup") && !nsi.Contains("WriteRegStr HKCU \"${RUNKEY}\"") && nsi.Contains("RemoveStartupEntries") && nsi.Contains("EnumRegKey $R1 HKU"), "1.7.1.0: Setup has no startup page and never writes a Run entry; the uninstaller removes it"); 
       int rse = nsi.IndexOf("!macro RSE un"); string rseBody = nsi.Substring(rse, nsi.IndexOf("!macroend", rse) - rse);
@@ -576,7 +576,7 @@ string FindUp(string name) { var d = new DirectoryInfo(AppContext.BaseDirectory)
         Check(readme.Contains("INSTALLING OVER MONO MIC OR MICTUNE") && readme.Contains("Since 1.7.3.15 the program lives in C:\\Program Files\\SoundSetup") && readme.Contains("reads the old folder from the uninstall entry") && readme.Contains("You keep one app") && readme.Contains("keeps that folder and does not move it"), "1.7.3.10: the Read me explains the rename and what Setup does to the old MicTune install, including the move to the new folder");
         Check(readme.Contains("C:\\ProgramData\\SoundSetup") && readme.Contains("C:\\ProgramData\\MicTune"), "1.7.3.30: the Read me names both log folders: the app's health log in ProgramData\\SoundSetup and the filter's own log in ProgramData\\MicTune");
         string keys = File.ReadAllText(Path.Combine(FindUp("src"), "..", "docs", "SHORTCUT-KEYS.txt"));
-        Check(keys.Contains("SoundSetup 1.7.3.58 - shortcut keys") && keys.Contains("Alt+0        Keyboard shortcuts") && keys.Contains("Win+F3       Louder") && keys.Contains("Ctrl+Win+F3  Louder") && keys.Contains("Ctrl+Alt+F10 Mute or unmute the microphone chosen in SoundSetup") && keys.Contains("a function key (F1 to F24) on its own"), "1.7.3.10: the shortcut keys list is current: the volume keys, the mute key, the Keyboard shortcuts window and the recording rule");
+        Check(keys.Contains("SoundSetup 1.7.3.59 - shortcut keys") && keys.Contains("Alt+0        Keyboard shortcuts") && keys.Contains("Win+F3       Louder") && keys.Contains("Ctrl+Win+F3  Louder") && keys.Contains("Ctrl+Alt+F10 Mute or unmute the microphone chosen in SoundSetup") && keys.Contains("a function key (F1 to F24) on its own"), "1.7.3.10: the shortcut keys list is current: the volume keys, the mute key, the Keyboard shortcuts window and the recording rule");
         string diag = File.ReadAllText(Path.Combine(FindUp("src"), "..", "publish", "diagnose.ps1"));
         /* 1.7.3.31: the app moved its own health log to ProgramData\SoundSetup in 1.7.3.30, so diagnose has to read two
            folders now: the filter's and the VST host's logs are still in MicTune, and the app's health log is in
@@ -995,11 +995,15 @@ Check(OwnApo.HasEqualizerApo(new[] { "x", "{eacd2258-fcac-4ff4-b36d-419e924a6d79
         Check(mac.Contains("${IfNot} ${FileExists} \"$INSTDIR\\${NAME}\"") && mac.Contains("DetailPrint \"${NAME}: installed\""), "1.7.3.14: a first install just copies");
         Check(mac.Contains("StrCpy $R6 \"$R6${NAME}$\\r$\\n\"") && !mac.Contains("Close SoundSetup") && !mac.Contains("notification area"), "1.7.3.14: this path records a file it cannot write and never tells the user to close the app");
         Check(nsi2.Contains("!define MUI_FINISHPAGE_TEXT_REBOOT \"A restart finishes the update.") && nsi2.Contains("!define MUI_FINISHPAGE_TEXT_REBOOTNOW \"Restart now\"") && nsi2.Contains("!define MUI_FINISHPAGE_TEXT_REBOOTLATER"), "1.7.3.14: the last page says plainly that a restart finishes the update, and offers Restart now");
-        int apoAt = nsi2.IndexOf("!insertmacro ReplaceInUse MicTuneAPO.dll");
+        /* 1.7.3.59: the filter has its own macro now, because it is the one file Windows audio holds: it tries a service
+           restart before asking for a restart of the computer. The VST files keep the staged path. */
+        int apoAt = nsi2.IndexOf("!insertmacro ReplaceApoDll");
         int vstAt = nsi2.IndexOf("!insertmacro ReplaceInUse MicTuneVstHost.exe");
         int testAt = nsi2.IndexOf("!insertmacro ReplaceInUse MicTuneTestVst.dll");
-        Check(apoAt > 0 && vstAt > apoAt && testAt > vstAt, "1.7.3.14: the microphone filter and both VST files go through the staged-replacement path");
-        Check(!nsi2.Contains("File \"${SRCDIR}\\MicTuneAPO.dll\"") && !nsi2.Contains("File \"${SRCDIR}\\MicTuneVstHost.exe\""), "1.7.3.14: none of those three is copied with a plain File any more");
+        Check(apoAt > 0 && vstAt > apoAt && testAt > vstAt, "1.7.3.59: the filter goes through its own replacement path (service restart first), and both VST files keep the staged path");
+        Check(nsi2.Contains("!macro ReplaceApoDll") && nsi2.Contains("net stop audiosrv") && nsi2.Contains("net start audiosrv") && nsi2.Contains("Rename /REBOOTOK \"$INSTDIR\\MicTuneAPO.dll.new\""),
+            "1.7.3.59: the filter path stops the audio service, waits for the file to be free, and falls back to the next-start rename when it cannot");
+        Check(!nsi2.Contains("File \"${SRCDIR}\\MicTuneVstHost.exe\"") && !nsi2.Contains("File \"${SRCDIR}\\MicTuneTestVst.dll\""), "1.7.3.14: the VST files are not copied with a plain File any more");
         string checkFn2 = nsi2.Substring(nsi2.IndexOf("Function CheckFilesWritable"), nsi2.IndexOf("FunctionEnd", nsi2.IndexOf("Function CheckFilesWritable")) - nsi2.IndexOf("Function CheckFilesWritable"));
         Check(!checkFn2.Contains("MicTuneAPO.dll") && !checkFn2.Contains("MicTuneVstHost.exe") && !checkFn2.Contains("MicTuneTestVst.dll"), "1.7.3.14: the up-front writability check leaves the audio service's files to the staged path, so it cannot stop Setup over them");
         Check(checkFn2.Contains("${EXE}") && checkFn2.Contains("nvdaControllerClient.dll") && checkFn2.Contains("Close SoundSetup from the notification area"), "1.7.3.14: the check still stops for the program itself, and that message still says to close SoundSetup");
@@ -1058,8 +1062,11 @@ Check(OwnApo.HasEqualizerApo(new[] { "x", "{eacd2258-fcac-4ff4-b36d-419e924a6d79
         int list7 = probe17.IndexOf("StrCpy $R7"), guardEnd = probe17.LastIndexOf("${EndIf}");
         Check(list7 > probe17.IndexOf("${If} ${FileExists}") && list7 < guardEnd, "1.7.3.17: only a file that exists can ever reach the in-use list, so an empty folder lists nothing");
         // 3. one genuinely locked file among free ones: 32 and 33 are the only codes that count.
-        Check(probe17.Contains("kernel32::GetLastError() i .r2") && probe17.Contains("${If} $R2 == \"32\"") && probe17.Contains("${OrIf} $R2 == \"33\""), "1.7.3.17: only a sharing or lock violation counts as in use");
-        Check(probe17.Contains("StrCpy $R6 \"$R6${WHAT} (Windows error $R2)$\\r$\\n\"") && probe17.IndexOf("$R6") > probe17.IndexOf("${Else}"), "1.7.3.17: any other failure goes to a separate list that is reported, not treated as a lock");
+        /* 1.7.3.59 (review item 16): the error code is no longer read at all. NSIS's own error handling runs between
+           FileOpen and GetLastError, so a locked file could be reported as "Windows error 0" and the raw Abort/Retry/Ignore
+           box came back. Any failure to open now counts as "in use" and the file is named, which is the safe direction. */
+        Check(!probe17.Contains("kernel32::GetLastError()"), "1.7.3.59: the writability probe no longer reads an error code that NSIS may already have clobbered");
+        Check(probe17.Contains("${If} ${Errors}") && probe17.Contains("StrCpy $R7 \"$R7${WHAT}$\\r$\\n\""), "1.7.3.59: any failure to open counts as in use and the file is named");
         string chkFn17 = nsi2.Substring(nsi2.IndexOf("Function CheckFilesWritable"), nsi2.IndexOf("FunctionEnd", nsi2.IndexOf("Function CheckFilesWritable")) - nsi2.IndexOf("Function CheckFilesWritable"));
         Check(chkFn17.Contains("StrCpy $R7 \"\"") && chkFn17.Contains("StrCpy $R6 \"\""), "1.7.3.17: both lists start empty, so nothing carries over from an earlier run");
         int noteAt = chkFn17.IndexOf("Setup could not check whether these files are free to replace"), abortAt = chkFn17.IndexOf("Abort"), stopAt = chkFn17.IndexOf("because another program has them open");
@@ -1089,7 +1096,10 @@ Check(OwnApo.HasEqualizerApo(new[] { "x", "{eacd2258-fcac-4ff4-b36d-419e924a6d79
         int shownAt = mf18.IndexOf("protected override void OnShown(EventArgs e)");
         string shown19 = mf18.Substring(shownAt, mf18.IndexOf("bool backgroundStarted", shownAt) - shownAt);
         Check(shown19.Contains("if (pendingStartReport != null)") && shown19.Contains("AnnounceInBox(text)") && shown19.Contains("pendingStartReport = null;"), "1.7.3.19: the kept words are said once when he opens the window himself");
-        Check(mf18.Contains("StartupReport(StartNote() + (upgradedMode") && mf18.Contains("StartupReport(StartNote() + \"Your saved microphone is not connected yet"), "1.7.3.18: the filter status line and the missing-microphone note are startup reports, not cues");
+        Check(mf18.Contains("StartupReport(notePrefix + StartNote() + (upgradedMode") && mf18.Contains("StartupReport(notePrefix + StartNote() + \"Your saved microphone is not connected yet"), "1.7.3.18: the filter status line and the missing-microphone note are startup reports, not cues");
+        /* 1.7.3.59 (review item N6): the installer's audio-service note is said at the start, before anything else. */
+        Check(mf18.Contains("OwnApo.TakeServiceDownNote()") && mf18.IndexOf("OwnApo.TakeServiceDownNote()") < mf18.IndexOf("if (SavedMicMissing())") && mf18.Contains("notePrefix"),
+            "1.7.3.59: the installer's service-down note is read before the microphone branch and said first, so an unplugged microphone cannot swallow it");
         Check(mf18.Contains("StartupReport(\"Your saved microphone is connected now.") && mf18.Contains("StartupReport(\"Your saved microphone did not appear."), "1.7.3.18: the saved-microphone retry reports are silent too");
         Check(!mf18.Contains("Status(StartNote()") && !mf18.Contains("Status(\"Your saved microphone"), "1.7.3.18: nothing on the start path goes through the speaking Status any more");
         Check(mf18.Contains("void ReportOrStartup(bool startup, string text)") && mf18.Contains("if (startup) StartupReport(text); else Status(text);"), "1.7.3.18: a message that can come from either side picks the silent way only at a start");
@@ -1123,7 +1133,7 @@ Check(OwnApo.HasEqualizerApo(new[] { "x", "{eacd2258-fcac-4ff4-b36d-419e924a6d79
         Check(brs20.Contains("-DOUTFILE=\"$OUT/SoundSetup-$V-Setup.exe\"") && brs20.Contains("sha256sum \"SoundSetup-$V-Setup.exe\" > \"SoundSetup-$V-Setup.exe.sha256\"") && !brs20.Contains("MicTune-$V-Setup"), "1.7.3.20: the build writes SoundSetup-<version>-Setup.exe and its checksum, and nothing under the old name");
         Check(nsi2.Contains("!define OUTFILE \"SoundSetup-${VERSION}-Setup.exe\""), "1.7.3.20: the installer's own default output name is the SoundSetup one");
         string readme20 = File.ReadAllText(Path.Combine(FindUp("installer"), "..", "publish", "README.txt"));
-        Check(readme20.Contains("Run SoundSetup-1.7.3.58-Setup.exe.") && !readme20.Contains("MicTune-1.7.3.46-Setup.exe"), "1.7.3.20: the Read me tells him to run the SoundSetup Setup");
+        Check(readme20.Contains("Run SoundSetup-1.7.3.59-Setup.exe.") && !readme20.Contains("MicTune-1.7.3.46-Setup.exe"), "1.7.3.20: the Read me tells him to run the SoundSetup Setup");
     }
 
     // 1.7.3.21: the mute hotkey mutes the microphone chosen in the app, not the Windows default recording device.
@@ -1559,44 +1569,118 @@ if (Environment.GetEnvironmentVariable("MICTUNE_DUMP") is string dumpDir && dump
             var quiet = new[] { new VolumeKeys.Session(0, "", false, "Unigram.Telegram_8wekyb3d8bbwe!App/0"), new VolumeKeys.Session(0, "", false, "Unigram.Telegram_8wekyb3d8bbwe!App/1") };
             Check(VolumeKeys.PickSessions(0, "", quiet, "Unigram.Telegram_8wekyb3d8bbwe").Count == 1, "1.7.3.40: with nothing playing, one session is still turned, as before");
 
-            // 1.7.3.58: a UWP app's window belongs to ApplicationFrameHost, and the host carries no package, so the
+            // 1.7.3.59: a UWP app's window belongs to ApplicationFrameHost, and the host carries no package, so the
             // package match was handed an empty name and the keys said "ApplicationFrameHost is not playing any audio".
             // These checks fail without the host being looked through.
             Check(VolumeKeys.PickSession(0, "ApplicationFrameHost", unigram, "") == -1,
-                "1.7.3.58: the old path, stated as the bug: a host window with no package finds nothing, which is the sentence he heard");
+                "1.7.3.59: the old path, stated as the bug: a host window with no package finds nothing, which is the sentence he heard");
             var hosted = VolumeKeys.Identify("ApplicationFrameHost", "", "Unigram", "Unigram.Telegram_8wekyb3d8bbwe", "", true);
             Check(hosted.Name == "Unigram" && hosted.Package == "Unigram.Telegram_8wekyb3d8bbwe",
-                "1.7.3.58: a host window is resolved to the app behind it, with that app's package family name");
+                "1.7.3.59: a host window is resolved to the app behind it, with that app's package family name");
             Check(VolumeKeys.PickSession(0, hosted.Name, unigram, hosted.Package) == 0,
-                "1.7.3.58: with the host looked through, the packaged app's session is found and can be turned");
-            /* 1.7.3.58, THE BLOCKING ONE: these are the shapes Foreground really builds, title included, for a window that
-               is NOT a host. 1.7.3.58 answered with the window title, so every desktop app would have been announced by
+                "1.7.3.59: with the host looked through, the packaged app's session is found and can be turned");
+            /* 1.7.3.59, THE BLOCKING ONE: these are the shapes Foreground really builds, title included, for a window that
+               is NOT a host. 1.7.3.59 answered with the window title, so every desktop app would have been announced by
                whatever was on screen. The gate must send all three to the image name. */
             Check(VolumeKeys.Identify("chrome", "", null, null, "Gmail - Inbox (3) - Google Chrome", false) == ("Chrome", ""),
-                "1.7.3.58: a desktop app with a window title is still named by its image, never by the title (Chrome)");
+                "1.7.3.59: a desktop app with a window title is still named by its image, never by the title (Chrome)");
             Check(VolumeKeys.Identify("notepad", "", null, null, "Untitled - Notepad", false) == ("Notepad", ""),
-                "1.7.3.58: the same for Notepad, whose title carries the document name");
+                "1.7.3.59: the same for Notepad, whose title carries the document name");
             Check(VolumeKeys.Identify("explorer", "", null, null, "Downloads", false) == ("Explorer", ""),
-                "1.7.3.58: the same for Explorer, whose title is a folder name");
+                "1.7.3.59: the same for Explorer, whose title is a folder name");
             Check(VolumeKeys.Identify("chrome", "", "chrome", "", "Gmail - Inbox (3) - Google Chrome", false) == ("Chrome", ""),
-                "1.7.3.58: a non-host window keeps its image name even if a look-through value is passed by mistake");
+                "1.7.3.59: a non-host window keeps its image name even if a look-through value is passed by mistake");
             Check(VolumeKeys.Name("Telegram.Desktop") == "Telegram.Desktop" && VolumeKeys.Name("Telegram.Desktop.exe") == "Telegram.Desktop",
-                "1.7.3.58: a dotted image name is spoken whole, not cut to its first label");
+                "1.7.3.59: a dotted image name is spoken whole, not cut to its first label");
+            /* 1.7.3.59: the same defect in the match itself. Normalize used to cut at the first dot, so both of these
+               became "microsoft" and a Teams session was taken for a window in front of Photos. */
+            var teams = new[] { new VolumeKeys.Session(0, "Microsoft.Teams.exe", true, "Microsoft.Teams_8wekyb3d8bbwe!App/0") };
+            Check(VolumeKeys.PickSession(0, "Microsoft.Photos", teams, "Microsoft.Photos_8wekyb3d8bbwe") == -1,
+                "1.7.3.59: a window in front of Microsoft.Photos is not matched to a Microsoft.Teams session by name or by package");
+            Check(VolumeKeys.PickSession(0, "Microsoft.Teams", teams, "") == 0,
+                "1.7.3.59: and the same session is still found for its own app, dotted name and all");
+
             Check(VolumeKeys.Identify("unigram", "Unigram.Telegram_8wekyb3d8bbwe", null, null, "", false) == ("Unigram", "Unigram.Telegram_8wekyb3d8bbwe"),
-                "1.7.3.58: a packaged app whose window belongs to its own process still works");
+                "1.7.3.59: a packaged app whose window belongs to its own process still works");
             Check(VolumeKeys.Identify("ApplicationFrameHost", "", "", "", "Unigram", true) == ("Unigram", ""),
-                "1.7.3.58: a HOST window with nothing behind it is named by its title, never ApplicationFrameHost");
+                "1.7.3.59: a HOST window with nothing behind it is named by its title, never ApplicationFrameHost");
             Check(VolumeKeys.Identify("ApplicationFrameHost", "", "someapp", "", "", true) == ("Someapp", ""),
-                "1.7.3.58: a desktop app hosted inside a host window is named by its own image");
+                "1.7.3.59: a desktop app hosted inside a host window is named by its own image");
             var twoApps = new[] {
                 new VolumeKeys.Session(0, "", true, "Unigram.Telegram_8wekyb3d8bbwe!App/0"),
                 new VolumeKeys.Session(0, "", true, "Microsoft.ZuneMusic_8wekyb3d8bbwe!App/0"),
             };
             var twoPicked = VolumeKeys.PickSessions(0, "Unigram", twoApps, hosted.Package);
             Check(twoPicked.Count == 1 && twoPicked[0] == 0,
-                "1.7.3.58: two apps sharing one host are told apart by the package in each session identifier, and the one turned is Unigram's (index 0), not the other app's (index 1)");
+                "1.7.3.59: two apps sharing one host are told apart by the package in each session identifier, and the one turned is Unigram's (index 0), not the other app's (index 1)");
             var mixed = new[] { new VolumeKeys.Session(9, "chrome.exe", true, "9|chrome.exe|0"), new VolumeKeys.Session(9, "chrome.exe", false, "9|chrome.exe|1") };
             Check(VolumeKeys.PickSessions(9, "chrome.exe", mixed).Count == 1, "1.7.3.40: a silent helper session of the same app is not moved when one is playing");
+        }
+
+        // 1.7.3.59, review findings 1 and 2b: Remove must not say "Removed" when something is still attached. The verdict is
+        // plain arithmetic so it can be checked here; the Windows scan that feeds it is OwnApo.AttachedEndpoints.
+        {
+            var gone = OwnApo.RemoveVerdict(0, false);
+            var oneMic = OwnApo.RemoveVerdict(1, false);
+            var twoMics = OwnApo.RemoveVerdict(2, false);
+            var registrationOnly = OwnApo.RemoveVerdict(0, true);
+            var both = OwnApo.RemoveVerdict(1, true);
+            Check(gone.Code == 0 && gone.Message.Length == 0,
+                "1.7.3.59: nothing attached and no registration left is the only case that reports success");
+            Check(oneMic.Code == 2 && oneMic.Message.Contains("STILL ATTACHED") && oneMic.Message.Contains("1 microphone") && oneMic.Message.Contains("recovery"),
+                "1.7.3.59: a microphone still attached gives code 2, says so, and points at recovery.bat - the case that used to report Removed");
+            Check(twoMics.Code == 2 && twoMics.Message.Contains("2 microphones"),
+                "1.7.3.59: two microphones are counted in the message");
+            Check(registrationOnly.Code == 2 && registrationOnly.Message.Contains("registration"),
+                "1.7.3.59: a leftover registration with no endpoint still fails, because the next install would pick it up");
+            Check(both.Code == 2 && both.Message.Contains("1 microphone"),
+                "1.7.3.59: an endpoint and a registration together are one failure with the endpoint named");
+            Check(OwnApo.ServiceDownText.Contains("did not start") && OwnApo.ServiceDownText.Contains("Restart the computer"),
+                "1.7.3.59: the audio service failure has one sentence, and it tells him what to do");
+            /* 1.7.3.59, review items N1, N5, N10: the sentences he acts on, as pure text, and the scan that cannot lie. */
+            Check(OwnApo.InstallResultText(3, "x").StartsWith("Installed, but") && OwnApo.InstallResultText(3, "x").Contains("did not start"),
+                "1.7.3.59: an install that worked but lost the audio service says Installed, not Not installed");
+            Check(OwnApo.InstallResultText(1, "boom").StartsWith("Not installed.") && OwnApo.InstallResultText(0, "note") == "note",
+                "1.7.3.59: a real install failure still says Not installed, and a plain note is passed through");
+            Check(OwnApo.RemoveResultText(2, "x").StartsWith("Not removed."), "1.7.3.59: still attached says Not removed");
+            Check(OwnApo.RemoveResultText(3, "x").StartsWith("Removed, but") && OwnApo.RemoveResultText(4, "x").StartsWith("Removed, but"),
+                "1.7.3.59: a removal that worked says Removed, for both the service-down and the settings-not-restored case");
+            /* 1.7.3.59 (review pass 2, N2): the undo split. A microphone that already had the filter must never be on the
+               fresh list, because importing its first-install backup would take a working filter off. */
+            var split = OwnApo.AttachKinds(
+                new[] { "keep", "add", "readd" },
+                new[] { "keep", "readd" },
+                g => g != "readd");   // "keep" already has the filter; "readd" is installed but lost it; "add" is new
+            Check(split.EnhancementOnly.Count == 1 && split.EnhancementOnly[0] == "keep",
+                "1.7.3.59: a microphone that already has the filter is classed as enhancements-only, so a failed install cannot take its filter off");
+            Check(split.Fresh.Count == 2 && split.Fresh.Contains("add") && split.Fresh.Contains("readd"),
+                "1.7.3.59: a new microphone and one that had lost the filter both get a fresh backup, so both can be undone properly");
+            /* 1.7.3.59 (review pass 3, D2): the installer's note is said ONCE, from the file beside the program, and the
+               record of having said it lives in the user's own folder. Driven here through the real functions with a real
+               file, so it fails if the one-shot logic or the paths are wrong. */
+            {
+                string note = OwnApo.InstallerNotePath();
+                string saidPath = OwnApo.SaidRecordPath();
+                try { if (File.Exists(saidPath)) File.Delete(saidPath); } catch { }
+                try { File.WriteAllText(note, "the audio service did not start"); } catch { }
+                DateTime stamp = File.GetLastWriteTimeUtc(note);
+                bool seen = OwnApo.ServiceDownNoteExists();
+                string? said = OwnApo.TakeServiceDownNote();
+                /* Put the note back with the SAME timestamp, the way a note the app was not allowed to delete stays behind
+                   in Program Files. It must not be said a second time, and it must not force the window open again. */
+                try { File.WriteAllText(note, "the audio service did not start"); File.SetLastWriteTimeUtc(note, stamp); } catch { }
+                bool stillForcesWindow = OwnApo.ServiceDownNoteExists();
+                string? again = OwnApo.TakeServiceDownNote();
+                Check(seen && said != null && said.Contains("audio service"), "1.7.3.59: a note left by the installer is found and said at the next start");
+                Check(again == null && !stillForcesWindow, "1.7.3.59: a note the app cannot delete is still said only once, because the record of having said it is kept");
+                /* A NEW note is a new event and is said: the record is keyed to the note it was about. */
+                try { File.WriteAllText(note, "the audio service did not start"); File.SetLastWriteTimeUtc(note, stamp.AddSeconds(5)); } catch { }
+                Check(OwnApo.TakeServiceDownNote() != null, "1.7.3.59: a later, different note is said again rather than being swallowed by the older record");
+                try { File.Delete(note); File.Delete(saidPath); } catch { }
+            }
+            var unread = OwnApo.RemoveVerdict(0, false, 2);
+            Check(unread.Code == 2 && unread.Message.Contains("could not be read"),
+                "1.7.3.59: a scan that could not read every microphone never reports success, so it cannot give a false all-clear");
         }
 
         // 1.7.3.7: hold-to-repeat. The step counts are plain maths, so a single tap is provably one percent.
@@ -1955,8 +2039,24 @@ if (Environment.GetEnvironmentVariable("MICTUNE_DUMP") is string dumpDir && dump
         int rm = nsi30.IndexOf("RMDir /r \"$MigrateFrom\\recovery\"");
         Check(copy > 0 && rm > copy && nsi30.IndexOf("CreateDirectory \"$INSTDIR\\recovery\"") < copy && nsi30.IndexOf("CreateDirectory \"$INSTDIR\\recovery\"") > 0,
             "1.7.3.30: Setup copies the FxProperties backups into the new folder before the old folder is cleared away");
-        Check(nsi30.Contains("$COMMONAPPDATA\\SoundSetup\\app-health.log") && nsi30.Contains("$COMMONAPPDATA\\MicTune\\apo-load.log"),
-            "1.7.3.30: the uninstaller removes the app's health log and the filter's own log");
+        /* 1.7.3.59 (review pass 4): this used to assert the literal $COMMONAPPDATA, which is exactly the bug - this NSIS
+           (3.06.1) defines no such variable, so those deletes never ran. The requirement is that the uninstaller removes the
+           ProgramData logs using a variable that exists, with the context that makes it ProgramData set first. The
+           compile-level evidence is the makensis warning count (0 now, 30 before); this check keeps it from drifting back. */
+        string nsi30code = string.Join("\n", nsi30.Split('\n').Where(l => !l.TrimStart().StartsWith(";")));
+        int unInit = nsi30code.IndexOf("Function un.onInit");
+        int delHealth = nsi30code.IndexOf("$APPDATA\\SoundSetup\\app-health.log");
+        /* Guard, not a behavioural test (an NSIS label fall-through cannot be run here): the down branch writes the note and
+           must jump past the branch that deletes it, or the one path the note exists for explains nothing. */
+        int down = nsi30code.IndexOf("micTune_apo_giveup_down:");
+        int jump = nsi30code.IndexOf("Goto micTune_apo_giveup_up", down);
+        int ok = nsi30code.IndexOf("micTune_apo_giveup_ok:");
+        Check(down > 0 && jump > down && ok > jump,
+            "1.7.3.59: the note written when the service will not start is not deleted by the branch right after it");
+        Check(!nsi30code.Contains("$COMMONAPPDATA") && !nsi30code.Contains("$COMMONPROGRAMDATA")
+              && delHealth > unInit && nsi30code.Contains("$APPDATA\\MicTune\\apo-load.log")
+              && unInit > 0 && nsi30code.Substring(unInit, delHealth - unInit).Contains("SetShellVarContext all"),
+            "1.7.3.30: the uninstaller removes the app's health log and the filter's own log from ProgramData, with a variable this NSIS defines");
 
         string chain30 = File.ReadAllText(Path.Combine(FindUp("plugin"), "mm_chain.h"));
         string vc30 = File.ReadAllText(Path.Combine(FindUp("src"), "VoiceClean.cs"));
@@ -2267,17 +2367,17 @@ if (Environment.GetEnvironmentVariable("MICTUNE_DUMP") is string dumpDir && dump
     string nsi = File.ReadAllText(Path.Combine(root, "..", "installer", "MicTune.nsi"));
     string csproj = File.ReadAllText(Path.Combine(root, "..", "src", "MicTune.csproj"));
     string cpp = File.ReadAllText(Path.Combine(root, "MicTuneAPO.cpp"));
-    string notes = Path.Combine(root, "..", "releases", "RELEASE-NOTES-1.7.3.58.md");
-    Check(br.Contains("V=1.7.3.58") && nsi.Contains("!define VERSION \"1.7.3.58\"") && csproj.Contains("<Version>1.7.3.58</Version>") &&
-          csproj.Contains("<AssemblyVersion>1.7.3.58</AssemblyVersion>") && csproj.Contains("<FileVersion>1.7.3.58</FileVersion>") &&
+    string notes = Path.Combine(root, "..", "releases", "RELEASE-NOTES-1.7.3.59.md");
+    Check(br.Contains("V=1.7.3.59") && nsi.Contains("!define VERSION \"1.7.3.59\"") && csproj.Contains("<Version>1.7.3.59</Version>") &&
+          csproj.Contains("<AssemblyVersion>1.7.3.59</AssemblyVersion>") && csproj.Contains("<FileVersion>1.7.3.59</FileVersion>") &&
           cpp.Contains("#define MT_FILTER_VERSION MM_BUILD_VERSION_W") && File.Exists(notes) &&
-          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("\"1.7.3.58\"") &&
-          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("L\"1.7.3.58\"") &&
+          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("\"1.7.3.59\"") &&
+          File.ReadAllText(Path.Combine(root, "mm_version.h")).Contains("L\"1.7.3.59\"") &&
           File.ReadAllText(Path.Combine(root, "MicTuneVstHost.c")).Contains("MM_BUILD_VERSION") &&
-          File.ReadAllText(Path.Combine(root, "..", "publish", "NOTICE.txt")).StartsWith("SoundSetup 1.7.3.58 - NOTICE") &&
-          File.ReadAllText(Path.Combine(root, "..", "publish", "README.txt")).StartsWith("SoundSetup 1.7.3.58, by") &&
-          File.ReadAllText(Path.Combine(root, "..", "docs", "SHORTCUT-KEYS.txt")).StartsWith("SoundSetup 1.7.3.58 - shortcut keys"),
-        "1.7.3.58: the build script, the installer, the project and the filter all say 1.7.3.58, the release notes exist, and so do the three files the packages ship (NOTICE, README, shortcut keys)");
+          File.ReadAllText(Path.Combine(root, "..", "publish", "NOTICE.txt")).StartsWith("SoundSetup 1.7.3.59 - NOTICE") &&
+          File.ReadAllText(Path.Combine(root, "..", "publish", "README.txt")).StartsWith("SoundSetup 1.7.3.59, by") &&
+          File.ReadAllText(Path.Combine(root, "..", "docs", "SHORTCUT-KEYS.txt")).StartsWith("SoundSetup 1.7.3.59 - shortcut keys"),
+        "1.7.3.59: the build script, the installer, the project and the filter all say 1.7.3.59, the release notes exist, and so do the three files the packages ship (NOTICE, README, shortcut keys)");
 }
 
 // 1.7.3.49: the RNNoise notice has to travel with the program, not only sit in the repository. The BSD 3-Clause binary

@@ -3,7 +3,7 @@
 # Needs: .NET 10 SDK, Zig with the Windows SDK headers (apo/build-apo.sh), gcc, nsis (makensis), zip.
 set -e
 cd "$(dirname "$0")"
-V=1.7.3.58
+V=1.7.3.59
 export PATH="$HOME/.dotnet:$PATH"
 OUT="$(pwd)/out"
 rm -rf "$OUT" dist && mkdir -p "$OUT" dist/SoundSetup
@@ -19,9 +19,23 @@ BUILD_STARTED=$(date +%s)
 for f in apo/MicTuneAPO.dll apo/MicTuneVstHost.exe apo/MicTuneVstHost32.exe apo/MicTuneTestVst.dll; do
   if [ -f "$f" ]; then echo "before: $f $(stat -c %y "$f" | cut -d. -f1) $(sha256sum "$f" | cut -c1-16)"; else echo "before: $f (absent)"; fi
 done
-if python3 -m ziglang version >/dev/null 2>&1 && [ -f "${MICTUNE_SDK_INC:-$HOME/w/sdk/inc}/audioenginebaseapo.h" ]; then apo/build-apo.sh; elif [ ! -f apo/MicTuneAPO.dll ]; then echo "No Zig/SDK headers and no apo/MicTuneAPO.dll"; exit 1; else echo "Zig or SDK headers missing: reusing apo/MicTuneAPO.dll"; fi
+# 1.7.3.59 (review item 9): the old fallback said it would reuse apo/MicTuneAPO.dll and then failed the mtime check below,
+# so a release build without Zig always aborted after promising the opposite. It now says what it means: this machine
+# cannot build a release. Set MICTUNE_ALLOW_REUSE_DLL=1 to build a test package from the checked-in DLL anyway; that
+# prints a warning, skips the mtime assertion, and is never for a release.
+if python3 -m ziglang version >/dev/null 2>&1 && [ -f "${MICTUNE_SDK_INC:-$HOME/w/sdk/inc}/audioenginebaseapo.h" ]; then
+  apo/build-apo.sh
+  ALLOW_REUSE=0
+elif [ "${MICTUNE_ALLOW_REUSE_DLL:-0}" = "1" ] && [ -f apo/MicTuneAPO.dll ]; then
+  echo "WARNING: no Zig or SDK headers, so the Windows binaries are the ones already in the tree. This package is for testing only and must not be released."
+  ALLOW_REUSE=1
+else
+  echo "This machine cannot build a release: no Zig, or no Windows SDK headers in ${MICTUNE_SDK_INC:-$HOME/w/sdk/inc}. Nothing was built."
+  exit 1
+fi
 for f in apo/MicTuneAPO.dll apo/MicTuneVstHost.exe apo/MicTuneVstHost32.exe apo/MicTuneTestVst.dll; do
   if [ ! -f "$f" ]; then echo "after:  $f MISSING"; exit 1; fi
+  if [ "${ALLOW_REUSE:-0}" = "1" ]; then echo "after:  $f reused from the tree (test package only)"; continue; fi
   if [ "$(stat -c %Y "$f")" -lt "$BUILD_STARTED" ]; then echo "after:  $f $(stat -c %y "$f" | cut -d. -f1) $(sha256sum "$f" | cut -c1-16) NOT REBUILT IN THIS RUN"; exit 1; fi
   echo "after:  $f $(stat -c %y "$f" | cut -d. -f1) $(sha256sum "$f" | cut -c1-16) rebuilt in this run"
 done
@@ -162,7 +176,9 @@ if ! tests-linux/chain_test > "$OUT/chain-test.txt"; then tail -20 "$OUT/chain-t
 if ! tests-linux/vst_link_test > out/vst-link-test.txt; then tail -20 out/vst-link-test.txt; echo "VST LINK TEST FAILED"; exit 1; fi
 tail -2 out/vst-link-test.txt
 
-dotnet publish src/MicTune.csproj -c Release -o dist/publish -warnaserror | tail -2
+# 1.7.3.59 (review item 15): a pipeline's status is tail's, so a failed publish used to surface later as a bare cp failure.
+dotnet publish src/MicTune.csproj -c Release -o dist/publish -warnaserror > "$OUT/publish.log" 2>&1 || { tail -30 "$OUT/publish.log"; echo "PUBLISH FAILED"; exit 1; }
+tail -2 "$OUT/publish.log"
 # 1.7.3.43: NOTICE.txt at the top of the tree is the only copy. The one under publish/ said 1.7.3.23 and was the one both
 # packages shipped, so the version in the package was three dozen releases stale. This copy keeps them from drifting again.
 cp NOTICE.txt publish/NOTICE.txt

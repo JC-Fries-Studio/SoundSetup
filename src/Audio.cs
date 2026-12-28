@@ -844,7 +844,8 @@ public static class DeviceWatch
     {
         try
         {
-            AudioThread.Run(() =>
+            /* 1.7.3.59: bounded, like every other window-thread wait on the audio thread (review item R7). */
+            AudioThread.Invoke(() =>
             {
                 AudioThread.EnsureOn();
                 lock (gate)
@@ -855,7 +856,7 @@ public static class DeviceWatch
                     enumerator.RegisterEndpointNotificationCallback(watcher);
                 }
                 return true;
-            }).GetAwaiter().GetResult();
+            });
         }
         catch { }
     }

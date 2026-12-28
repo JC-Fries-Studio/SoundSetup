@@ -9,7 +9,7 @@ RequestExecutionLevel admin
 
 !define APPNAME "SoundSetup"
 !define COMPANY "JC Fries Studio"
-!define VERSION "1.7.3.58"
+!define VERSION "1.7.3.59"
 !define EXE "SoundSetup.exe"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\JCFriesStudio.MicTune"
 !define RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"
@@ -196,13 +196,10 @@ FunctionEnd
     ClearErrors
     FileOpen $R8 "${WHAT}" a
     ${If} ${Errors}
-      System::Call 'kernel32::GetLastError() i .r2'
-      ${If} $R2 == "32"
-      ${OrIf} $R2 == "33"
-        StrCpy $R7 "$R7${WHAT}$\r$\n"
-      ${Else}
-        StrCpy $R6 "$R6${WHAT} (Windows error $R2)$\r$\n"
-      ${EndIf}
+      ; 1.7.3.59 (review item 16): ANY failure to open is treated as "in use" and the file is named. Reading GetLastError
+      ; here raced NSIS's own error handling, which could turn a locked file into "Windows error 0" and let the raw
+      ; Abort/Retry/Ignore box through - the thing 1.7.3.17 removed.
+      StrCpy $R7 "$R7${WHAT}$\r$\n"
     ${Else}
       FileClose $R8
     ${EndIf}
@@ -319,6 +316,131 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+; 1.7.3.59, his ask: replace the filter without asking for a restart. audiodg.exe is the process that maps an APO, and it
+; goes when the Windows audio service stops, so the DLL is free once the service is down. The file is still staged as .new
+; and moved into place, so a half-written file can never be left behind. If it is still locked after the service stops, or
+; the service will not start again, this falls back to exactly what 1.7.3.59 did: stage it, let Windows put it in place at
+; the next start, and say so. MicTuneAPO.dll only; the VST host executables are not held by audiodg, so they keep ReplaceInUse.
+!macro ReplaceApoDll
+  SetOutPath "$INSTDIR"
+  ${IfNot} ${FileExists} "$INSTDIR\MicTuneAPO.dll"
+    SetOverwrite try
+    ClearErrors
+    File "${SRCDIR}\MicTuneAPO.dll"
+    ${If} ${Errors}
+      StrCpy $R6 "$R6MicTuneAPO.dll$\r$\n"
+    ${Else}
+      DetailPrint "MicTuneAPO.dll: installed"
+    ${EndIf}
+  ${Else}
+    Delete "$INSTDIR\MicTuneAPO.dll.new"
+    ClearErrors
+    SetOverwrite on
+    File /oname=$INSTDIR\MicTuneAPO.dll.new "${SRCDIR}\MicTuneAPO.dll"
+    ${If} ${Errors}
+      StrCpy $R6 "$R6MicTuneAPO.dll$\r$\n"
+    ${Else}
+      ClearErrors
+      FileOpen $R0 "$INSTDIR\MicTuneAPO.dll" a
+      ${IfNot} ${Errors}
+        ; nobody has it loaded: replace it now, no restart and no service restart needed
+        FileClose $R0
+        Delete "$INSTDIR\MicTuneAPO.dll"
+        Rename "$INSTDIR\MicTuneAPO.dll.new" "$INSTDIR\MicTuneAPO.dll"
+        DetailPrint "MicTuneAPO.dll: replaced"
+      ${Else}
+        DetailPrint "MicTuneAPO.dll: in use by Windows audio; stopping the audio service to replace it without a restart"
+        ; 1.7.3.59 (review pass 3): the note goes down BEFORE the service is stopped, so a run that is killed here still
+        ; explains the silence at the next start. It is written beside the program only: $APPDATA follows SetShellVarContext
+        ; in the installer (it is "all" here, so it means C:\ProgramData, not the user's folder), and an elevation under a
+        ; different administrator account has a different profile again. The app reads this file, says it once, and records
+        ; that it has been said in the user's own folder.
+        FileOpen $R0 "$INSTDIR\audio-service-down.txt" w
+        FileWrite $R0 "SoundSetup stopped the Windows audio service to replace the microphone filter. If you can hear nothing and the screen reader is silent, restart the computer: the sound and the voice come back with the restart."
+        FileClose $R0
+        nsExec::ExecToLog 'net stop audiosrv /y'
+        Pop $R8
+        StrCpy $R7 0
+        micTune_apo_retry:
+          Sleep 400
+          ClearErrors
+          FileOpen $R0 "$INSTDIR\MicTuneAPO.dll" a
+          ${IfNot} ${Errors}
+            FileClose $R0
+            Goto micTune_apo_free
+          ${EndIf}
+          IntOp $R7 $R7 + 1
+          IntCmp $R7 20 micTune_apo_giveup micTune_apo_retry micTune_apo_retry
+        micTune_apo_free:
+          Delete "$INSTDIR\MicTuneAPO.dll"
+          Rename "$INSTDIR\MicTuneAPO.dll.new" "$INSTDIR\MicTuneAPO.dll"
+          ; 1.7.3.59 (review item N7): only claim it when the staged file really went. If it is still there, the replace did
+          ; not happen, and the next-start path is the honest answer instead of a success message.
+          ${If} ${FileExists} "$INSTDIR\MicTuneAPO.dll.new"
+            Goto micTune_apo_giveup
+          ${EndIf}
+          ; the service must come back: no sound and no screen reader speech without it. Give it 20 seconds (10 tries, two
+          ; seconds apart, 1.7.3.59 pass 3); a start that is going to work takes a second or two.
+          StrCpy $R7 0
+          micTune_apo_start:
+            nsExec::ExecToLog 'net start audiosrv'
+            Pop $R8
+            StrCmp $R8 "0" micTune_apo_replaced
+            Sleep 2000
+            IntOp $R7 $R7 + 1
+            IntCmp $R7 10 micTune_apo_service_down micTune_apo_start micTune_apo_start
+          micTune_apo_service_down:
+          ; 1.7.3.59 (review items N6, N8): in a silent install a message box is auto-dismissed and DetailPrint goes nowhere,
+          ; so the failure is made visible in the two ways that survive it: a note the app reads and speaks at its next
+          ; start, and a forced restart, which is the only thing that reliably brings audio back.
+          ; 1.7.3.59 (review pass 3): one note, beside the program, which is where the app reads it.
+          FileOpen $R0 "$INSTDIR\audio-service-down.txt" w
+          FileWrite $R0 "The Windows audio service did not start after the update. Restart the computer: the new filter is in place, and the sound and the screen reader voice come back with the restart."
+          FileClose $R0
+          SetRebootFlag true
+          StrCpy $R5 "1"
+          MessageBox MB_OK|MB_ICONEXCLAMATION "The new filter is in place, but the Windows audio service did not start, so there is no sound and no screen reader speech until it does. Restart the computer." /SD IDOK
+          DetailPrint "MicTuneAPO.dll: replaced, but the audio service did not start; a restart is needed and the next start will say so"
+          Goto micTune_apo_done
+        micTune_apo_replaced:
+          Delete "$INSTDIR\audio-service-down.txt"
+          DetailPrint "MicTuneAPO.dll: replaced after restarting the Windows audio service, no restart needed"
+          Goto micTune_apo_done
+        micTune_apo_giveup:
+          ; still locked after the service stop: put the service back, then fall back to the next-start rename.
+          ; 1.7.3.59 (review pass 2): this path never compared the start's exit code, and it is the machine most likely to
+          ; have a dead service, so it gets the same retries and the same note.
+          StrCpy $R7 0
+          micTune_apo_giveup_start:
+            nsExec::ExecToLog 'net start audiosrv'
+            Pop $R8
+            StrCmp $R8 "0" micTune_apo_giveup_ok
+            Sleep 2000
+            IntOp $R7 $R7 + 1
+            IntCmp $R7 10 micTune_apo_giveup_down micTune_apo_giveup_start micTune_apo_giveup_start
+          micTune_apo_giveup_down:
+            FileOpen $R0 "$INSTDIR\audio-service-down.txt" w
+            FileWrite $R0 "The Windows audio service did not start after the update. Restart the computer: the sound and the screen reader voice come back with the restart."
+            FileClose $R0
+            ; 1.7.3.59 (review pass 4): without this jump the note written just above falls straight into the branch below that
+            ; deletes it, so the one path this note exists for would have explained nothing.
+            Goto micTune_apo_giveup_up
+          micTune_apo_giveup_ok:
+          ; the service is back, so the note written before the stop no longer applies: the sound is working, only the new
+          ; filter waits for the restart.
+          Delete "$INSTDIR\audio-service-down.txt"
+          Goto micTune_apo_giveup_up
+          micTune_apo_giveup_up:
+          Rename /REBOOTOK "$INSTDIR\MicTuneAPO.dll.new" "$INSTDIR\MicTuneAPO.dll"
+          SetRebootFlag true
+          StrCpy $R5 "1"
+          DetailPrint "MicTuneAPO.dll: still in use; Windows puts the new one in place at the next restart"
+        micTune_apo_done:
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 ; 1.7.3.17: one plain copy, with its own failure noted instead of NSIS's Abort/Retry/Ignore box.
 !macro CopyOrNote NAME
   ClearErrors
@@ -400,7 +522,7 @@ Section "SoundSetup (required)" SecMain
   ; Experimental own microphone filter. Only copied here; nothing is registered until the user presses Install in SoundSetup.
   ; The Windows audio service keeps this file loaded while the filter is on a microphone, so it goes through the
   ; rename path (1.7.3.14) rather than a plain copy.
-  !insertmacro ReplaceInUse MicTuneAPO.dll
+  !insertmacro ReplaceApoDll
   ; 1.7.0 (EXPERIMENTAL): the VST host program and SoundSetup's own test plugin. Nothing runs until the user turns VST on in SoundSetup.
   ; Both can be loaded by the audio service, so both go through the rename path too.
   !insertmacro ReplaceInUse MicTuneVstHost.exe
@@ -644,11 +766,24 @@ Section "Uninstall"
   nsExec::ExecToLog '"$INSTDIR\${EXE}" --ownapo-remove "$TEMP\MicTune-ownapo-remove.txt"'
   Pop $0
   Delete "$TEMP\MicTune-ownapo-remove.txt"
-  ReadRegStr $1 HKLM "SOFTWARE\JCFriesStudio\MicTune" "OwnApoEndpoint"
-  StrCmp $1 "" ownapo_clear
-    MessageBox MB_OK|MB_ICONEXCLAMATION "SoundSetup could not take its own microphone filter off your microphone. The MicTuneAPO.dll file and the recovery folder were kept.$\r$\n$\r$\nRun recovery\recovery.bat in the SoundSetup folder as administrator." /SD IDOK
+  ; 1.7.3.59: the helper's own exit code decides, not the install marker. The marker is exactly what can be missing
+  ; while the filter is still attached, so reading it here used to treat "still attached" as success and then delete
+  ; the DLL the filter is loading (review findings 1 and 2b). 0 = verified gone, 2 = still attached, 3 = removed but
+  ; the audio service did not start, 4 = removed but a microphone's original settings could not be put back.
+  StrCmp $0 "0" ownapo_clear
+  StrCmp $0 "3" ownapo_audio_down
+  StrCmp $0 "4" ownapo_partial
+    MessageBox MB_OK|MB_ICONEXCLAMATION "SoundSetup could not take its own microphone filter off your microphone, so nothing else was removed. The MicTuneAPO.dll file and the recovery folder were kept.$\r$\n$\r$\nRun recovery\recovery.bat in the SoundSetup folder as administrator." /SD IDOK
     Goto ownapo_done
+  ownapo_audio_down:
+    MessageBox MB_OK|MB_ICONEXCLAMATION "The filter was taken off your microphone, but the Windows audio service did not start, so there is no sound until it does. Restart the computer." /SD IDOK
+    Goto ownapo_clear
+  ownapo_partial:
+    MessageBox MB_OK|MB_ICONEXCLAMATION "The filter was taken off your microphone, but the microphone's original settings could not be put back, because no backup of them existed. Windows' own settings apply to it now. If the sound is wrong, run recovery\recovery.bat as administrator." /SD IDOK
+    Goto ownapo_clear
   ownapo_clear:
+  ; 1.7.3.59: the settings key is deleted only on this path, which is only reached when the filter is off the microphone.
+  DeleteRegKey HKLM "SOFTWARE\JCFriesStudio\MicTune"
   Delete /REBOOTOK "$INSTDIR\MicTuneAPO.dll"
   Delete /REBOOTOK "$INSTDIR\MicTuneAPO.dll.new"
   Delete /REBOOTOK "$INSTDIR\MicTuneVstHost.exe.new"
@@ -664,24 +799,28 @@ Section "Uninstall"
   RMDir "$INSTDIR\fallback"
   RMDir /r "$APPDATA\SoundSetup\plugins"
   ; 1.7.3.31: the logs the app and the filter write for troubleshooting are ours; nothing else uses them.
-  Delete "$COMMONAPPDATA\SoundSetup\app-health.log"
-  RMDir "$COMMONAPPDATA\SoundSetup"
+  ; 1.7.3.59 (review pass 4): these said $COMMONAPPDATA, which this NSIS (3.06.1) does not define - it warned "unknown
+  ; variable/constant" on every line and the deletes never happened, so the ProgramData logs survived an uninstall. It has
+  ; no $COMMONPROGRAMDATA either (both tried, both warned). un.onInit sets SetShellVarContext all, so $APPDATA here is
+  ; C:\ProgramData, the same folder the app writes these logs into.
+  Delete "$APPDATA\SoundSetup\app-health.log"
+  RMDir "$APPDATA\SoundSetup"
   ; 1.7.3.41: the filter's log, the VST host's report and crash files and the plugin copies all live in
   ; %ProgramData%\MicTune (Vst.cs: DataDir), not in %APPDATA%\SoundSetup, so the old deletes removed nothing and the
   ; copied plugins were left behind. The whole folder is SoundSetup's own, so it goes, contents and all.
-  Delete "$COMMONAPPDATA\MicTune\apo-load.log"
-  Delete "$COMMONAPPDATA\MicTune\vst-info.txt"
-  Delete "$COMMONAPPDATA\MicTune\vst-info.tmp"
-  Delete "$COMMONAPPDATA\MicTune\vst-crash.txt"
-  Delete "$COMMONAPPDATA\MicTune\vst-info-1.txt"
-  Delete "$COMMONAPPDATA\MicTune\vst-info-2.txt"
-  Delete "$COMMONAPPDATA\MicTune\vst-info-3.txt"
-  Delete "$COMMONAPPDATA\MicTune\vst-info-4.txt"
-  Delete "$COMMONAPPDATA\MicTune\vst-crash-1.txt"
-  Delete "$COMMONAPPDATA\MicTune\vst-crash-2.txt"
-  Delete "$COMMONAPPDATA\MicTune\vst-crash-3.txt"
-  Delete "$COMMONAPPDATA\MicTune\vst-crash-4.txt"
-  RMDir /r "$COMMONAPPDATA\MicTune"
+  Delete "$APPDATA\MicTune\apo-load.log"
+  Delete "$APPDATA\MicTune\vst-info.txt"
+  Delete "$APPDATA\MicTune\vst-info.tmp"
+  Delete "$APPDATA\MicTune\vst-crash.txt"
+  Delete "$APPDATA\MicTune\vst-info-1.txt"
+  Delete "$APPDATA\MicTune\vst-info-2.txt"
+  Delete "$APPDATA\MicTune\vst-info-3.txt"
+  Delete "$APPDATA\MicTune\vst-info-4.txt"
+  Delete "$APPDATA\MicTune\vst-crash-1.txt"
+  Delete "$APPDATA\MicTune\vst-crash-2.txt"
+  Delete "$APPDATA\MicTune\vst-crash-3.txt"
+  Delete "$APPDATA\MicTune\vst-crash-4.txt"
+  RMDir /r "$APPDATA\MicTune"
   ; leftovers from before 1.7.3.41, which looked for these in the roaming folder
   Delete "$APPDATA\SoundSetup\vst-info.txt"
   Delete "$APPDATA\SoundSetup\vst-info.tmp"
@@ -695,9 +834,12 @@ Section "Uninstall"
     Pop $0
     Delete "$TEMP\MicTune-remove.txt"
   keep_apo:
+  ; 1.7.3.59 (review item N6): with the audio service down, do not put the app back into the tray where nothing can be
+  ; read or heard. The marker makes the next start show its window and say what happened.
   ; 1.7.3.41: the filter's own settings key was left behind by every earlier uninstall. It is ours: the app writes it,
   ; the filter reads it, and nothing else uses it. Your settings in %APPDATA%\SoundSetup are still kept (see below).
-  DeleteRegKey HKLM "SOFTWARE\JCFriesStudio\MicTune"
+  ; 1.7.3.59: it is deleted in the ownapo_clear branch above, only when the filter really came off the microphone.
+  ; Deleting it here unconditionally was how a failed removal lost the install marker (review finding 2b).
   Call un.RemoveStartupEntries
   nsExec::ExecToLog 'schtasks /Delete /TN "${TASKNAME}" /F'
   Pop $0

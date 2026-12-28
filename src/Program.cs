@@ -57,6 +57,10 @@ static class Program
         // 1.7.2.0: the scheduled task and the Run entry can both start SoundSetup at sign-in. The second one leaves quietly, and the window
         // is never raised for it. An autostart also leaves when the user turned "Start SoundSetup with Windows" off.
         if (isAuto && !Settings.Load().StartWithWindows) { Startup.Log("autostart ignored: Start with Windows is off"); return 0; }
+        /* 1.7.3.59: the event that brings the first window up is created HERE, before the mutex check. It used to be created
+           in MainForm.StartShowListener, which runs after Settings.Load and the layout, so a second launch inside that
+           window found no event, swallowed the failure and exited in silence (review finding 8). */
+        using var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
         using var mutex = new Mutex(true, MutexName, out bool first);
         if (!first)
         {
@@ -66,7 +70,9 @@ static class Program
             return 0;
         }
 
-        bool startInTray = args.Contains("--tray");
+        /* 1.7.3.59: after an install whose audio service did not come back, the window comes up even if it was hidden
+           before, because the only way to tell him what happened is the window and its speech (review item N6). */
+        bool startInTray = args.Contains("--tray") && !OwnApo.ServiceDownNoteExists();
         bool autoStarted = args.Contains("--autostart");
         // Started by Windows at sign-in, the current folder is not SoundSetup's folder. Make it so.
         try { var dir = Path.GetDirectoryName(Environment.ProcessPath); if (!string.IsNullOrEmpty(dir)) Environment.CurrentDirectory = dir; } catch { }

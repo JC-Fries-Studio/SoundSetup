@@ -7,6 +7,7 @@ public sealed class MainForm : Form
 {
     readonly Settings settings = Settings.Load();
     readonly CableBridge bridge = new();
+
     bool startHidden;
     bool exiting;
     bool loading = true;
@@ -510,6 +511,7 @@ public sealed class MainForm : Form
             var lists = AudioThread.Invoke(AudioDevices.List);
             mics = lists.Mics; outputs = lists.Outputs; defaultMic = lists.DefaultMicId;
         }
+        catch (AudioThreadTimeout) { mics = new(); outputs = new(); Status("The audio engine is not answering, so the device list cannot be read. Close SoundSetup and open it again."); }
         catch (Exception ex) { mics = new(); outputs = new(); Status("Could not list the audio devices: " + ex.Message); }
 
         cmbMic.Items.Clear();
@@ -961,8 +963,15 @@ public sealed class MainForm : Form
         Status("Windows will ask for administrator permission. Choose Yes. This microphone's settings are backed up first. The audio service restarts, so sound may cut out for a second.");
         // The audio service restart makes Windows re-pick defaults; that is us, not him, so stay quiet about it.
         DeviceWatch.Suppress(TimeSpan.FromSeconds(30));
-        string? err = ApoSetup.RunElevated(OwnApo.InstallArgs(guid, settings.Voice));
-        if (err != null) { Status("Not installed. " + err); return; }
+        /* 1.7.3.59: the helper's exit code decides the sentence. Code 3 means the filter IS installed and the audio service
+           is down, so the microphone is still made active and safe mode is still refreshed (review item N1). */
+        var res = ApoSetup.RunElevatedCode(OwnApo.InstallArgs(guid, settings.Voice));
+        if (!res.Ok)
+        {
+            if (res.Code == 3) { OwnApo.SetActiveEndpoint(guid); loading = true; chkSafe.Checked = OwnApo.GetSafeMode(); loading = false; }
+            Status(OwnApo.InstallResultText(res.Code, res.Error));
+            return;
+        }
         OwnApo.SetActiveEndpoint(guid);
         loading = true; chkSafe.Checked = OwnApo.GetSafeMode(); loading = false;
         int n = OwnApo.InstalledEndpoints().Length;
@@ -991,8 +1000,18 @@ public sealed class MainForm : Form
             return;
         }
         Status($"Windows will ask for administrator permission. Choose Yes. The filter goes on {todo.Count} microphone{(todo.Count == 1 ? "" : "s")}, each one is backed up first, and the audio service restarts once, so sound may cut out for a second.");
-        string? err = ApoSetup.RunElevated(OwnApo.InstallArgs(string.Join(",", todo), settings.Voice));
-        if (err != null) { Status("Not installed. " + err); return; }
+        var res = ApoSetup.RunElevatedCode(OwnApo.InstallArgs(string.Join(",", todo), settings.Voice));
+        if (!res.Ok)
+        {
+            if (res.Code == 3)
+            {
+                string? sel0 = ActiveProfileGuid();
+                if (sel0 != null) OwnApo.SetActiveEndpoint(sel0);
+                loading = true; chkSafe.Checked = OwnApo.GetSafeMode(); loading = false;
+            }
+            Status(OwnApo.InstallResultText(res.Code, res.Error));
+            return;
+        }
         string? sel = ActiveProfileGuid();
         if (sel != null) OwnApo.SetActiveEndpoint(sel);
         loading = true; chkSafe.Checked = OwnApo.GetSafeMode(); loading = false;
@@ -1005,8 +1024,10 @@ public sealed class MainForm : Form
     void DoOwnRemove()
     {
         Status("Windows will ask for administrator permission. Choose Yes.");
-        string? err = ApoSetup.RunElevated("--ownapo-remove");
-        Status(err == null ? "Removed. The microphone settings are back exactly as they were before the install." : "Not removed. " + err);
+        var res = ApoSetup.RunElevatedCode("--ownapo-remove");
+        Status(res.Ok && string.IsNullOrEmpty(res.Error)
+            ? "Removed. The microphone settings are back exactly as they were before the install."
+            : OwnApo.RemoveResultText(res.Code, res.Error));
         loading = true; chkSafe.Checked = OwnApo.GetSafeMode(); loading = false;
     }
 
@@ -1510,6 +1531,9 @@ public sealed class MainForm : Form
 
     protected override void OnShown(EventArgs e)
     {
+        /* 1.7.3.59: a settings write that fails is said once, in the status line and in the start log, instead of being lost
+           in silence (review finding 4). */
+        Settings.SaveFailed = msg => { try { Startup.Log(msg); } catch { } try { Status(msg); } catch { } };
         base.OnShown(e);
         StartBackgroundWork();
         chkEnable.Focus();
@@ -1540,15 +1564,19 @@ public sealed class MainForm : Form
             // 1.6.2: right after Windows starts, a USB microphone can appear late. The list then holds only the other microphones and the
             // combo falls back to one of them; writing that microphone's profile and making it the active one would hand the sound of the
             // microphone the user really uses to the wrong profile. So when the saved microphone is not in the list yet, write nothing and wait.
+            /* 1.7.3.59: the installer's note is read and said FIRST, before the microphone branch. It used to sit inside the
+               else, so a start with the saved microphone unplugged never said it and never consumed it (review pass 2). */
+            string? serviceNote = OwnApo.TakeServiceDownNote();
+            string notePrefix = serviceNote != null ? serviceNote + " " : "";
             if (SavedMicMissing())
             {
-                StartupReport(StartNote() + "Your saved microphone is not connected yet. SoundSetup waits for it for up to 2 minutes and changes nothing until it appears.");
+                StartupReport(notePrefix + StartNote() + "Your saved microphone is not connected yet. SoundSetup waits for it for up to 2 minutes and changes nothing until it appears.");
                 ScheduleOwnMicRetry();
             }
             else
             {
                 SyncOwnFilterToSettings();
-                StartupReport(StartNote() + (upgradedMode ? "Mode is now Best quality, for a clearer mono. " : "") + ApoStatusText() + FilterHealth());
+                StartupReport(notePrefix + StartNote() + (upgradedMode ? "Mode is now Best quality, for a clearer mono. " : "") + ApoStatusText() + FilterHealth());
             }
         }
     }
@@ -1579,6 +1607,18 @@ public sealed class MainForm : Form
         // 1.7.3.22: which filter build the audio service loaded, so a build can be told apart from the one before it.
         string loaded = OwnApo.LoadedFilterVersion();
         log.Add("filter build loaded by Windows: " + (loaded.Length > 0 ? loaded : "none yet"));
+        /* 1.7.3.59: the build Windows loaded has to be the one that shipped. The installer stages the new filter as .new and
+           lets Windows move it into place at the next start; if that rename does not happen the old filter keeps running and
+           nothing said so (review finding 5). This line is also the check that tells us the staging works at all. */
+        string mine = Updater.Show(Updater.CurrentVersion);
+        if (loaded.Length > 0 && !string.Equals(loaded, mine, StringComparison.OrdinalIgnoreCase))
+        {
+            bool staged = File.Exists(Path.Combine(AppContext.BaseDirectory, "MicTuneAPO.dll.new"));
+            log.Add($"filter build: loaded={loaded}, this program={mine}, staged .new beside the filter={staged}");
+            problems.Add(staged
+                ? $" The new filter is waiting for a restart: Windows is still running filter build {loaded}, and it puts {mine} in place at the next start."
+                : $" Windows is running filter build {loaded}, not {mine}. Press Install own mic filter (Alt+J) to put this one back.");
+        }
         HealthLog(log, problems.Count);
         return string.Concat(problems);
     }
@@ -1818,7 +1858,7 @@ public sealed class MainForm : Form
         {
             Caption = "SoundSetup update",
             Heading = $"SoundSetup {ver} is available. You have {Updater.Show(Updater.CurrentVersion)}.",
-            Text = "What is new:\r\n" + notes + "\r\n\r\nUpdate now downloads it from GitHub, checks it, installs it and opens SoundSetup again. Your settings are kept. Windows asks once for permission: choose Yes.",
+            Text = "What is new:\r\n" + notes + "\r\n\r\nUpdate now downloads it from GitHub, checks it, installs it and opens SoundSetup again. Your sound stops for a few seconds while it installs. Your settings are kept. Windows asks once for permission: choose Yes.",
             Icon = TaskDialogIcon.Information,
             Buttons = { updateNow, later },
             DefaultButton = updateNow,
@@ -1849,7 +1889,9 @@ public sealed class MainForm : Form
                 if (pct >= lastSaid + 25 && pct < 100) { lastSaid = pct / 25 * 25; Status($"Downloading SoundSetup {ver}: {lastSaid} percent."); }
             });
             string setup = await Updater.DownloadAndVerifyAsync(rel, progress);
-            Status($"SoundSetup {ver} is downloaded and its checksum matches. Installing. SoundSetup closes now and opens again by itself.");
+            /* 1.7.3.59 (review pass 3): the installer stops the Windows audio service to replace the filter, so the silence is
+               announced before it happens rather than discovered. */
+            Status($"SoundSetup {ver} is downloaded and its checksum matches. Installing. SoundSetup closes now and opens again by itself. The sound stops for up to a minute and comes back by itself.");
             Updater.WritePending(rel.Version, tray: !Visible);
             if (!Updater.StartInstaller(setup))
             {
@@ -1909,6 +1951,11 @@ public sealed class MainForm : Form
         }
         bridge.Dispose();
         try { muteHotkey?.Dispose(); } catch { }
+        /* 1.7.3.59: the volume hotkeys and the timers are let go here too, instead of being left to the process exit
+           (review, smaller findings). */
+        try { volumeHotkeys?.Dispose(); } catch { }
+        try { repeatTimer?.Stop(); repeatTimer?.Dispose(); } catch { }
+        try { updateTimer?.Stop(); } catch { }
         tray.Visible = false;
         tray.Dispose();
         base.OnFormClosing(e);

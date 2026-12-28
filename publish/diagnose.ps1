@@ -110,6 +110,19 @@ $ep = $null
 Try-Do 'endpoint' { $script:ep = (Get-ItemProperty $mt -ErrorAction SilentlyContinue).OwnApoEndpoint }
 if ($ep) { $epB = '{' + $ep.Trim('{','}') + '}'; Say ('The filter was installed on microphone endpoint: ' + $epB) } else { $epB = $null; Say 'NO install marker (OwnApoEndpoint): the SoundSetup filter is NOT installed right now.' }
 
+Sec 'Filter build and any staged update (1.7.3.59)'
+Try-Do 'staged filter' {
+    # 1.7.3.59 (review item R11): the next-start rename is the fallback for the filter swap, so a staged .new that is
+    # still sitting there is the sign that the swap did not happen. It is also the answer to "is the new filter in place".
+    $new = Join-Path $here 'MicTuneAPO.dll.new'
+    if (Test-Path $new) {
+        $st = Get-Item $new
+        Say ('A newer filter is staged beside the old one (' + $new + ', ' + $st.Length + ' bytes, ' + $st.LastWriteTime + '). Windows puts it in place at the next restart. Until then the old filter is what runs.')
+    } else { Say 'No staged filter is waiting: the installed filter is the one that ran.' }
+    $dll = Join-Path $here 'MicTuneAPO.dll'
+    if (Test-Path $dll) { $d = Get-Item $dll; Say ('Filter file on disk: ' + $dll + ', ' + $d.Length + ' bytes, written ' + $d.LastWriteTime) } else { Say ('The filter file is NOT beside diagnose.ps1 (' + $dll + '), so this copy of diagnose is looking at the wrong folder.') }
+}
+
 Sec 'Settings the filter reads (OwnApo) and what it wrote back (Live...)'
 Try-Do 'OwnApo' { RegVals ($mt + '\OwnApo') }
 Try-Do 'mono hint' {

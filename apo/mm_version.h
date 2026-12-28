@@ -5,7 +5,7 @@
 #ifndef MM_VERSION_H
 #define MM_VERSION_H
 
-#define MM_BUILD_VERSION   "1.7.3.58"
-#define MM_BUILD_VERSION_W L"1.7.3.58"
+#define MM_BUILD_VERSION   "1.7.3.59"
+#define MM_BUILD_VERSION_W L"1.7.3.59"
 
 #endif

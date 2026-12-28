@@ -120,8 +120,11 @@ sealed class FeedbackForm : Form
 
         if (ok)
         {
+            /* 1.7.3.59: Send stays usable after a successful send, so a second message does not need the window reopened
+               (review, smaller findings). A send in flight is still blocked by the guard above. */
             txtMessage.Text = "";
-            btnSend.Enabled = false;
+            btnSend.Enabled = true;
+            txtMessage.Focus();
         }
         else
         {

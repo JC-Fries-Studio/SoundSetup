@@ -418,8 +418,20 @@ public static class ApoSetup
 
     // ---------- Administrator part (runs in a second, elevated copy of SoundSetup.exe) ----------
 
+    /// <summary>1.7.3.59: what the elevated helper said and what it answered with. The app needs the code as well as the
+    /// text: code 3 means the filter WAS installed or removed and the audio service did not start, and calling that
+    /// "Not installed" tells him the opposite of what happened (review item N1).</summary>
+    public readonly record struct ElevatedResult(int Code, string? Error)
+    {
+        public bool Ok => Code == 0;
+    }
+
     /// <summary>Starts an elevated copy of this exe with the given arguments and waits. Returns an error text or null.</summary>
-    public static string? RunElevated(string args)
+    public static string? RunElevated(string args) => RunElevatedCode(args).Error;
+
+    /// <summary>1.7.3.59: the same call, with the helper's exit code, so a caller can tell "worked" from "worked, but the
+    /// audio service did not come back" from "did not work".</summary>
+    public static ElevatedResult RunElevatedCode(string args)
     {
         string errFile = Path.Combine(Path.GetTempPath(), "MicTune-elevated-" + Guid.NewGuid().ToString("N") + ".txt");
         try
@@ -431,14 +443,16 @@ public static class ApoSetup
             };
             using var p = Process.Start(psi)!;
             p.WaitForExit();
-            if (p.ExitCode == 0) return null;
-            return File.Exists(errFile) ? File.ReadAllText(errFile) : "The setup stopped with error code " + p.ExitCode + ".";
+            string? text = File.Exists(errFile) ? File.ReadAllText(errFile).Trim() : null;
+            if (p.ExitCode == 0 && string.IsNullOrEmpty(text)) return new ElevatedResult(0, null);
+            if (p.ExitCode == 0) return new ElevatedResult(0, text);          // a note with no failure, e.g. "settings not restored"
+            return new ElevatedResult(p.ExitCode, text ?? ("The setup stopped with error code " + p.ExitCode + "."));
         }
         catch (System.ComponentModel.Win32Exception)
         {
-            return "Administrator permission was not given, so nothing was changed.";
+            return new ElevatedResult(-1, "Administrator permission was not given, so nothing was changed.");
         }
-        catch (Exception ex) { return ex.Message; }
+        catch (Exception ex) { return new ElevatedResult(-1, ex.Message); }
         finally { try { File.Delete(errFile); } catch { } }
     }
 

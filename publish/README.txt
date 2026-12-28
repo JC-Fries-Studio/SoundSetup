@@ -1,4 +1,4 @@
-SoundSetup 1.7.3.58, by JC Fries Studio
+SoundSetup 1.7.3.59, by JC Fries Studio
 Read me first
 
 SoundSetup turns a stereo microphone, like a Realtek microphone, into one clear channel (mono), so other apps hear all of you. It has an equalizer and a compressor to make your voice sound better. SoundSetup was called MicTune before this version, and Mono Mic before 1.2.0. Version 1.2.0 brought automatic updates from GitHub; this version brings the SoundSetup name, and your settings come with it. Everything else works as in Mono Mic 1.1.1, with the same shortcuts.
@@ -6,7 +6,7 @@ SoundSetup turns a stereo microphone, like a Realtek microphone, into one clear 
 
 INSTALLING
 
-1. Run SoundSetup-1.7.3.58-Setup.exe.
+1. Run SoundSetup-1.7.3.59-Setup.exe.
 2. Windows SmartScreen may say "Windows protected your PC", because SoundSetup is not signed with a paid code-signing certificate. This is expected. Press Tab to "More info" and press Enter, then press Tab to "Run anyway" and press Enter. Then choose Yes when Windows asks for administrator permission.
 3. The Setup pages: Welcome, then the install folder (Program Files\SoundSetup is fine), then the parts to install:
    - SoundSetup (required).
@@ -70,6 +70,23 @@ The numbers the filter reports are now the numbers for the stream you have open.
   stream happened to end quietly.
 - Diagnose prints the per-microphone settings profile in full, and the mono line now says which channel your weights
   actually copy.
+
+
+WHAT IS NEW IN 1.7.3.59
+
+The own mic filter can now be updated without restarting the computer, and Remove can no longer tell you it worked when
+the filter is still on your microphone.
+
+- Updating: the installer stops the Windows audio service, which lets go of the filter, puts the new one in place, and
+  starts the service again. If Windows will not let go, it does what it did before and says a restart is needed.
+- Remove: it now checks what is actually attached instead of trusting its own record. If anything is left it says so and
+  points at recovery\recovery.bat. It used to say "Removed" when its record was missing, even with the filter still on.
+- If a removal fails, the uninstaller keeps your record and the recovery folder instead of deleting them.
+- If the audio service does not come back after an install, SoundSetup says so and tells you to restart, instead of
+  saying "Installed".
+- If your settings cannot be saved (a full disk, or another program holding the file), SoundSetup says so once instead of
+  losing them quietly.
+- If Windows is still running an older filter than the one you installed, the status line says so and tells you what to do.
 
 
 WHAT IS NEW IN 1.7.3.58

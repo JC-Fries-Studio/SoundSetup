@@ -43,8 +43,10 @@ loud. The title is now read only for a host window that has nothing behind it, a
 
 ## Verified, and not verified
 
-Verified here, by running it: the app suite (826 checks, ALL PASSED), and the negative control - with the title gate
-removed, exactly the three desktop-title checks fail; with the look-through removed, the host checks fail. The filter's
+Verified here, by running it: the app suite (826 PASS lines, ALL PASSED; 825 distinct checks, one of which runs four
+times inside a loop). Two negative controls: with the title gate removed, exactly the three desktop-title checks fail;
+with the look-through removed, five host checks fail. The check that passes a look-through value to a NON-host window
+passes with and without the fix, so it is a guard against a future mistake, not a control, and it is not counted as one. The filter's
 shell null test against the 1.7.3.48 reference tree: 42 output buffers byte-identical, 67,680 samples, max |old - new| =
 0.0. The filter source differs from 1.7.3.56 only in the version string. The shipped binaries were checked from the
 artefact, not the tree: the DLL out of the finished Setup.exe and out of the portable zip, and the app's own version.

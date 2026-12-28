@@ -185,11 +185,14 @@ public static class VolumeKeys
         return pkg;
     }
 
+    /// 1.7.3.59: the same rule as Name: drop a trailing ".exe" and keep a dotted name whole. Cutting at the FIRST dot
+    /// made every Microsoft.* image normalize to "microsoft", so a window in front of Microsoft.Photos matched a
+    /// Microsoft.Teams session by name. 1.7.3.58 fed a packaged app's dotted image in here for the first time.
     static string Normalize(string? name)
     {
         if (string.IsNullOrWhiteSpace(name)) return "";
         string n = name.Trim().ToLowerInvariant();
-        int dot = n.IndexOf('.');
-        return dot > 0 ? n[..dot] : n;
+        if (n.EndsWith(".exe", StringComparison.Ordinal)) n = n[..^4];
+        return n;
     }
 }

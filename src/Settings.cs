@@ -398,7 +398,9 @@ public sealed class Settings
     /// either swaps or leaves both files as they were, so a write that fails half way cannot leave a broken settings file
     /// behind; the fallback rename does the same thing on a filesystem that has no replace.
     /// </summary>
-    public void Save()
+    /// 1.7.3.59: true when the file was really written. A full disk, an antivirus lock or a permissions change used to
+    /// lose every change silently while the window said "Mono on" (review finding 4). Callers say it once.
+    public bool Save()
     {
         /* 1.7.3.53: the stamp is kept as information only. Which microphone the settings belong to is decided by
            DeviceId (ProfileMap.LoadProfile), because a timestamp cannot: this line runs on every save. */
@@ -407,10 +409,23 @@ public sealed class Settings
         {
             Directory.CreateDirectory(Folder);
             File.WriteAllText(TempPath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
-            if (!File.Exists(FilePath)) { File.Move(TempPath, FilePath); return; }
+            if (!File.Exists(FilePath)) { File.Move(TempPath, FilePath); return true; }
             try { File.Replace(TempPath, FilePath, BackupPath, ignoreMetadataErrors: true); }
             catch { File.Move(TempPath, FilePath, overwrite: true); }
+            return true;
         }
-        catch { }
+        catch
+        {
+            /* 1.7.3.59: say it once, in the window's own words, instead of losing every change in silence (review finding 4). */
+            if (!saidSaveFailure) { saidSaveFailure = true; try { SaveFailed?.Invoke(SaveFailedText); } catch { } }
+            return false;
+        }
     }
+
+    /// <summary>1.7.3.59: what the window says the first time a save fails.</summary>
+    public const string SaveFailedText = "Your settings could not be saved. The disk may be full, or another program is holding the file.";
+
+    /// <summary>1.7.3.59: set by the window; called at most once per run.</summary>
+    public static Action<string>? SaveFailed;
+    static bool saidSaveFailure;
 }
